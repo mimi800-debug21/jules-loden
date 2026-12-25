@@ -31,6 +31,24 @@ export const WaveIcon = ({ size = 28 }) => (
   </svg>
 );
 
+export const LodenMark = ({ size = 24 }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 32 32"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <path d="M16 2.5 29.5 16 16 29.5 2.5 16Z" />
+    <path d="M16 8.5 23.5 16 16 23.5 8.5 16Z" />
+    <path d="M16 8.5V2.5M23.5 16h6M8.5 16h-6M16 23.5v6" />
+  </svg>
+);
+
 export const CartIcon = ({ size = 24 }) => (
   <Svg size={size}>
     <circle cx="8" cy="21" r="1.2" />

@@ -1,4 +1,5 @@
 import { client, initializeDb } from '../../lib/db';
+import { invalidateMenuCache } from '../../lib/cache';
 
 const toIso = (v) => {
   if (!v) return null;
@@ -70,6 +71,7 @@ async function handlePost(req, res) {
       args: [name, description || null, availableFrom, availableUntil]
     });
 
+    invalidateMenuCache();
     const newCategory = await client.execute({
       sql: 'SELECT * FROM categories WHERE id = ?',
       args: [result.lastInsertRowid]
@@ -94,16 +96,6 @@ async function handlePut(req, res) {
   }
 
   try {
-    // First check if category exists
-    const existingCategory = await client.execute({
-      sql: 'SELECT * FROM categories WHERE id = ?',
-      args: [parseInt(id)]
-    });
-
-    if (existingCategory.rows.length === 0) {
-      return res.status(404).json({ error: 'Category not found' });
-    }
-
     const result = await client.execute({
       sql: 'UPDATE categories SET name = ?, description = ?, available_from = ?, available_until = ?, sort_order = ? WHERE id = ?',
       args: [name, description || null, availableFrom, availableUntil, sortOrder, parseInt(id)]
@@ -112,6 +104,8 @@ async function handlePut(req, res) {
     if (result.rowsAffected === 0) {
       return res.status(404).json({ error: 'Category not found' });
     }
+
+    invalidateMenuCache();
 
     const updatedCategory = await client.execute({
       sql: 'SELECT * FROM categories WHERE id = ?',

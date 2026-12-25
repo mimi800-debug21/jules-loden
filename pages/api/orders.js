@@ -1,4 +1,5 @@
 import { client, initializeDb } from '../../lib/db';
+import { getOrdersCache, invalidateOrdersCache, ORDERS_CACHE_TTL_MS } from '../../lib/cache';
 
 export default async function handler(req, res) {
   // Initialize database on first request
@@ -26,83 +27,80 @@ export default async function handler(req, res) {
 
 async function handleGet(req, res) {
   try {
-    // Add cache headers for faster performance
-    res.setHeader('Cache-Control', 's-maxage=2, stale-while-revalidate=5');
+    const cache = getOrdersCache();
 
-    // Get orders with their items and product details
-    const ordersResult = await client.execute(`
-      SELECT o.*,
-             GROUP_CONCAT(
-               json_object(
-                 'id', p.id,
-                 'name', p.name,
-                 'price', p.price,
-                 'quantity', oi.quantity
-               )
-             ) as products_json
-      FROM orders o
-      LEFT JOIN order_items oi ON o.id = oi.order_id
-      LEFT JOIN products p ON oi.product_id = p.id
-      GROUP BY o.id
-      ORDER BY o.created_at DESC
-    `);
+    if (!cache.body || cache.expires <= Date.now()) {
+      // Get orders with their items and product details
+      const ordersResult = await client.execute(`
+        SELECT o.*,
+               GROUP_CONCAT(
+                 json_object(
+                   'id', p.id,
+                   'name', p.name,
+                   'price', p.price,
+                   'quantity', oi.quantity
+                 )
+               ) as products_json
+        FROM orders o
+        LEFT JOIN order_items oi ON o.id = oi.order_id
+        LEFT JOIN products p ON oi.product_id = p.id
+        GROUP BY o.id
+        ORDER BY o.created_at DESC
+      `);
 
-    const orders = ordersResult.rows.map(row => {
-      const order = {
-        id: row.id,
-        customerName: row.customer_name,
-        waiterName: row.waiter_name,
-        deliveryAddress: row.delivery_address,
-        total: parseFloat(row.total),
-        status: row.status,
-        paymentMethod: row.payment_method,
-        createdAt: row.created_at
-      };
+      const orders = ordersResult.rows.map((row) => {
+        const order = {
+          id: row.id,
+          customerName: row.customer_name,
+          waiterName: row.waiter_name,
+          deliveryAddress: row.delivery_address,
+          total: parseFloat(row.total),
+          status: row.status,
+          paymentMethod: row.payment_method,
+          createdAt: row.created_at,
+        };
 
-      // Parse products JSON
-      if (row.products_json) {
-        try {
-          const productsArray = JSON.parse(`[${row.products_json}]`);
-          // Remove duplicates that occur due to GROUP_CONCAT
-          const uniqueProducts = [];
-          const seenIds = new Set();
+        // Parse products JSON
+        if (row.products_json) {
+          try {
+            const productsArray = JSON.parse(`[${row.products_json}]`);
+            // Remove duplicates that occur due to GROUP_CONCAT
+            const uniqueProducts = [];
+            const seenIds = new Set();
 
-          for (const product of productsArray) {
-            if (typeof product === 'string') {
-              const parsed = JSON.parse(product);
-              if (!seenIds.has(parsed.id)) {
-                uniqueProducts.push({
-                  id: parsed.id,
-                  name: parsed.name,
-                  price: parseFloat(parsed.price),
-                  quantity: parsed.quantity
-                });
-                seenIds.add(parsed.id);
-              }
-            } else if (!seenIds.has(product.id)) {
+            for (const raw of productsArray) {
+              const product = typeof raw === 'string' ? JSON.parse(raw) : raw;
+              // Orders whose products were deleted leave a row of NULLs from the LEFT JOIN.
+              if (!product || product.id == null || seenIds.has(product.id)) continue;
               uniqueProducts.push({
                 id: product.id,
                 name: product.name,
                 price: parseFloat(product.price),
-                quantity: product.quantity
+                quantity: product.quantity,
               });
               seenIds.add(product.id);
             }
-          }
 
-          order.products = uniqueProducts;
-        } catch (e) {
-          console.error('Error parsing products JSON:', e);
+            order.products = uniqueProducts;
+          } catch (e) {
+            console.error('Error parsing products JSON:', e);
+            order.products = [];
+          }
+        } else {
           order.products = [];
         }
-      } else {
-        order.products = [];
-      }
 
-      return order;
-    });
+        return order;
+      });
 
-    res.status(200).json(orders);
+      cache.body = JSON.stringify(orders);
+      cache.expires = Date.now() + ORDERS_CACHE_TTL_MS;
+    }
+
+    // Staff screens poll this endpoint; keep it out of shared caches so updates appear at once.
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.status(200).send(cache.body);
   } catch (error) {
     console.error('Error fetching orders:', error);
     res.status(500).json({ error: 'Failed to fetch orders' });
@@ -116,41 +114,45 @@ async function handlePost(req, res) {
     return res.status(400).json({ error: 'Customer name, products, and total are required' });
   }
 
+  let tx;
   try {
-    // Insert the order
-    const orderResult = await client.execute({
+    tx = await client.transaction('write');
+    const orderResult = await tx.execute({
       sql: 'INSERT INTO orders (customer_name, waiter_name, delivery_address, total, status, payment_method) VALUES (?, ?, ?, ?, ?, ?)',
-      args: [customerName, waiterName || null, deliveryAddress, parseFloat(total), status || 'open', paymentMethod || 'julespay']
+      args: [customerName, waiterName || null, deliveryAddress || null, parseFloat(total), status || 'open', paymentMethod || 'julespay'],
     });
 
-    const orderId = orderResult.lastInsertRowid;
+    const orderId = Number(orderResult.lastInsertRowid);
 
-    // Insert order items
-    for (const product of products) {
-      const quantity = product.quantity || 1; // Default to 1 if no quantity specified
-      await client.execute({
+    // All order lines in one batch instead of one round trip per product.
+    await tx.batch(
+      products.map((product) => ({
         sql: 'INSERT INTO order_items (order_id, product_id, quantity, price) VALUES (?, ?, ?, ?)',
-        args: [orderId, product.id, quantity, product.price]
-      });
-    }
+        args: [orderId, product.id, product.quantity || 1, product.price],
+      }))
+    );
 
-    // Return the created order
-    const newOrder = await client.execute({
-      sql: 'SELECT * FROM orders WHERE id = ?',
-      args: [orderId]
-    });
+    await tx.commit();
+    invalidateOrdersCache();
 
     res.status(201).json({
-      id: newOrder.rows[0].id,
-      customerName: newOrder.rows[0].customer_name,
-      waiterName: newOrder.rows[0].waiter_name,
-      deliveryAddress: newOrder.rows[0].delivery_address,
-      total: parseFloat(newOrder.rows[0].total),
-      status: newOrder.rows[0].status,
-      paymentMethod: newOrder.rows[0].payment_method,
-      createdAt: newOrder.rows[0].created_at
+      id: orderId,
+      customerName,
+      waiterName: waiterName || null,
+      deliveryAddress: deliveryAddress || null,
+      total: parseFloat(total),
+      status: status || 'open',
+      paymentMethod: paymentMethod || 'julespay',
+      createdAt: new Date().toISOString(),
     });
   } catch (error) {
+    if (tx) {
+      try {
+        await tx.rollback();
+      } catch (rollbackError) {
+        // ignore rollback errors
+      }
+    }
     console.error('Error creating order:', error);
     res.status(500).json({ error: 'Failed to create order' });
   }
@@ -165,28 +167,20 @@ async function handlePut(req, res) {
   }
 
   try {
-    // First check if order exists
-    const existingOrder = await client.execute({
-      sql: 'SELECT * FROM orders WHERE id = ?',
-      args: [parseInt(id)]
-    });
-
-    if (existingOrder.rows.length === 0) {
-      return res.status(404).json({ error: 'Order not found' });
-    }
-
     const result = await client.execute({
       sql: 'UPDATE orders SET status = ? WHERE id = ?',
-      args: [status, parseInt(id)]
+      args: [status, parseInt(id)],
     });
 
     if (result.rowsAffected === 0) {
       return res.status(404).json({ error: 'Order not found' });
     }
 
+    invalidateOrdersCache();
+
     const updatedOrder = await client.execute({
       sql: 'SELECT * FROM orders WHERE id = ?',
-      args: [parseInt(id)]
+      args: [parseInt(id)],
     });
 
     res.status(200).json({
@@ -196,11 +190,10 @@ async function handlePut(req, res) {
       total: parseFloat(updatedOrder.rows[0].total),
       status: updatedOrder.rows[0].status,
       paymentMethod: updatedOrder.rows[0].payment_method,
-      createdAt: updatedOrder.rows[0].created_at
+      createdAt: updatedOrder.rows[0].created_at,
     });
   } catch (error) {
     console.error('Error updating order:', error);
     res.status(500).json({ error: error.message || 'Failed to update order' });
   }
 }
-

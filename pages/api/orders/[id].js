@@ -1,4 +1,5 @@
 import { client, initializeDb } from '../../../lib/db';
+import { invalidateOrdersCache } from '../../../lib/cache';
 
 export default async function handler(req, res) {
   const { id } = req.query;
@@ -73,25 +74,16 @@ async function handleGet(req, res, id) {
         const uniqueProducts = [];
         const seenIds = new Set();
 
-        for (const product of productsArray) {
-          if (typeof product === 'string') {
-            const parsed = JSON.parse(product);
-            if (!seenIds.has(parsed.id)) {
-              uniqueProducts.push({
-                id: parsed.id,
-                name: parsed.name,
-                price: parseFloat(parsed.price)
-              });
-              seenIds.add(parsed.id);
-            }
-          } else if (!seenIds.has(product.id)) {
-            uniqueProducts.push({
-              id: product.id,
-              name: product.name,
-              price: parseFloat(product.price)
-            });
-            seenIds.add(product.id);
-          }
+        for (const raw of productsArray) {
+          const product = typeof raw === 'string' ? JSON.parse(raw) : raw;
+          // Orders whose products were deleted leave a row of NULLs from the LEFT JOIN.
+          if (!product || product.id == null || seenIds.has(product.id)) continue;
+          uniqueProducts.push({
+            id: product.id,
+            name: product.name,
+            price: parseFloat(product.price)
+          });
+          seenIds.add(product.id);
         }
 
         order.products = uniqueProducts;
@@ -118,16 +110,6 @@ async function handlePut(req, res, id) {
   }
 
   try {
-    // First check if order exists
-    const existingOrder = await client.execute({
-      sql: 'SELECT * FROM orders WHERE id = ?',
-      args: [parseInt(id)]
-    });
-
-    if (existingOrder.rows.length === 0) {
-      return res.status(404).json({ error: 'Order not found' });
-    }
-
     const result = await client.execute({
       sql: 'UPDATE orders SET status = ? WHERE id = ?',
       args: [status, parseInt(id)]
@@ -136,6 +118,8 @@ async function handlePut(req, res, id) {
     if (result.rowsAffected === 0) {
       return res.status(404).json({ error: 'Order not found' });
     }
+
+    invalidateOrdersCache();
 
     const updatedOrder = await client.execute({
       sql: 'SELECT * FROM orders WHERE id = ?',
@@ -162,32 +146,23 @@ async function handleDelete(req, res, id) {
   }
 
   try {
-    // First check if order exists
-    const existingOrder = await client.execute({
-      sql: 'SELECT * FROM orders WHERE id = ?',
-      args: [parseInt(id)]
-    });
-
-    if (existingOrder.rows.length === 0) {
-      return res.status(404).json({ error: 'Order not found' });
-    }
-
-    // Delete order items first (due to foreign key constraints)
-    await client.execute({
-      sql: 'DELETE FROM order_items WHERE order_id = ?',
-      args: [parseInt(id)]
-    });
-
-    // Then delete the order
-    const result = await client.execute({
-      sql: 'DELETE FROM orders WHERE id = ?',
-      args: [parseInt(id)]
-    });
+    // Delete order items and the order in one round trip
+    const [, result] = await client.batch([
+      {
+        sql: 'DELETE FROM order_items WHERE order_id = ?',
+        args: [parseInt(id)]
+      },
+      {
+        sql: 'DELETE FROM orders WHERE id = ?',
+        args: [parseInt(id)]
+      }
+    ], 'write');
 
     if (result.rowsAffected === 0) {
       return res.status(404).json({ error: 'Order not found' });
     }
 
+    invalidateOrdersCache();
     res.status(200).json({ message: 'Order deleted successfully' });
   } catch (error) {
     console.error('Error deleting order:', error);

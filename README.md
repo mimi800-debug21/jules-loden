@@ -1,6 +1,6 @@
-# Restaurant am Teich
+# Jules Loden
 
-A modern ordering system built with Next.js and Turso SQLite.
+The shop app for Jules Loden: a curated brand assortment, the customer ordering page, staff order entry and the admin desk. Built with Next.js and Turso SQLite.
 
 ## Features
 
@@ -44,7 +44,7 @@ To initialize the database with example data, run:
 npm run seed
 ```
 
-This will create the necessary tables and populate them with example categories and products.
+This creates the necessary tables and adds any missing categories and products from the Jules Loden catalog (Kaffee & Tee, Frühstück & Vorrat, Getränke, Süßes & Snacks, Haushalt, Pflege).
 
 ## Development
 
@@ -98,6 +98,7 @@ The application uses the deprecated middleware convention which may show a warni
 - `POST /api/categories` - Create a new category
 - `PUT /api/categories/[id]` - Update a category
 - `DELETE /api/categories/[id]` - Delete a category
+- `GET /api/menu` - Get categories and products together (cached, `fresh=1` bypasses the cache)
 - `GET /api/orders` - Get all orders
 - `POST /api/orders` - Create a new order
 - `PUT /api/orders/[id]` - Update an order status
@@ -110,9 +111,8 @@ See [SCHEMA.md](./SCHEMA.md) for detailed information about the database schema.
 ## Admin Access
 
 To access the admin dashboard:
-1. Go to the home page
-2. Click "Admin Login"
-3. Use the credentials configured in your environment variables
+1. Go to `/auth/signin` (or use the "Verwaltung" link on the start page)
+2. Sign in with the configured admin credentials
 
 ## License
 

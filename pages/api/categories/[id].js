@@ -1,4 +1,5 @@
 import { client, initializeDb } from '../../../lib/db';
+import { invalidateMenuCache } from '../../../lib/cache';
 
 const toIso = (v) => {
   if (!v) return null;
@@ -78,16 +79,6 @@ async function handlePut(req, res, id) {
   }
 
   try {
-    // First check if category exists
-    const existingCategory = await client.execute({
-      sql: 'SELECT * FROM categories WHERE id = ?',
-      args: [parseInt(id)]
-    });
-
-    if (existingCategory.rows.length === 0) {
-      return res.status(404).json({ error: 'Category not found' });
-  }
-
     const result = await client.execute({
       sql: 'UPDATE categories SET name = ?, description = ?, available_from = ?, available_until = ?, sort_order = ? WHERE id = ?',
       args: [name, description || null, availableFrom, availableUntil, sortOrder, parseInt(id)]
@@ -96,6 +87,8 @@ async function handlePut(req, res, id) {
     if (result.rowsAffected === 0) {
       return res.status(404).json({ error: 'Category not found' });
     }
+
+    invalidateMenuCache();
 
     const updatedCategory = await client.execute({
       sql: 'SELECT * FROM categories WHERE id = ?',
@@ -115,32 +108,23 @@ async function handleDelete(req, res, id) {
   }
 
   try {
-    // First check if category exists
-    const existingCategory = await client.execute({
-      sql: 'SELECT * FROM categories WHERE id = ?',
-      args: [parseInt(id)]
-    });
-
-    if (existingCategory.rows.length === 0) {
-      return res.status(404).json({ error: 'Category not found' });
-    }
-
-    // Set products in this category to have no category (NULL) instead of deleting them
-    await client.execute({
-      sql: 'UPDATE products SET category_id = NULL WHERE category_id = ?',
-      args: [parseInt(id)]
-    });
-
-    // Then delete the category
-    const result = await client.execute({
-      sql: 'DELETE FROM categories WHERE id = ?',
-      args: [parseInt(id)]
-    });
+    // Clear the category on its products and delete the category in one round trip
+    const [, result] = await client.batch([
+      {
+        sql: 'UPDATE products SET category_id = NULL WHERE category_id = ?',
+        args: [parseInt(id)]
+      },
+      {
+        sql: 'DELETE FROM categories WHERE id = ?',
+        args: [parseInt(id)]
+      }
+    ], 'write');
 
     if (result.rowsAffected === 0) {
       return res.status(404).json({ error: 'Category not found' });
     }
 
+    invalidateMenuCache();
     res.status(200).json({ message: 'Category deleted successfully' });
   } catch (error) {
     console.error('Error deleting category:', error);

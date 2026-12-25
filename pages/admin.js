@@ -1,20 +1,30 @@
 import Head from 'next/head';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import Link from 'next/link';
-import { WaveIcon, LockIcon } from '../components/Icons';
+import { LodenMark, LockIcon } from '../components/Icons';
 import { formatSchedule } from '../lib/availability';
 
 const EMPTY_CATEGORY = { name: '', description: '', availableFrom: '', availableUntil: '' };
 
-const playOrderChime = () => {
-  try {
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = window.__orderAudioCtx || new AudioCtx();
-    window.__orderAudioCtx = ctx;
-    if (ctx.state === 'suspended') ctx.resume();
+const getOrderAudioContext = () => {
+  if (typeof window === 'undefined') return null;
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) return null;
+  if (!window.__orderAudioCtx) {
+    window.__orderAudioCtx = new AudioCtx();
+  }
+  return window.__orderAudioCtx;
+};
 
-    const now = ctx.currentTime;
+const playOrderChime = async () => {
+  try {
+    const ctx = getOrderAudioContext();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') {
+      await ctx.resume();
+    }
+
+    const now = ctx.currentTime + 0.02;
     const notes = [
       { freq: 880, at: 0, dur: 0.16 },
       { freq: 1174.66, at: 0.2, dur: 0.2 },
@@ -27,7 +37,7 @@ const playOrderChime = () => {
       osc.type = 'sine';
       osc.frequency.value = n.freq;
       gain.gain.setValueAtTime(0.0001, now + n.at);
-      gain.gain.exponentialRampToValueAtTime(0.9, now + n.at + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.6, now + n.at + 0.02);
       gain.gain.exponentialRampToValueAtTime(0.0001, now + n.at + n.dur);
       osc.connect(gain).connect(ctx.destination);
       osc.start(now + n.at);
@@ -53,6 +63,7 @@ const toLocalInput = (iso) => {
 
 export default function AdminPage() {
   const [products, setProducts] = useState([]);
+  const [productFilter, setProductFilter] = useState('');
   const [orders, setOrders] = useState([]);
   const [categories, setCategories] = useState([]);
   const [newProduct, setNewProduct] = useState({ name: '', price: '', description: '', tags: '', categoryId: '' });
@@ -61,85 +72,85 @@ export default function AdminPage() {
   const [editingCategory, setEditingCategory] = useState(null);
   const [loading, setLoading] = useState(true);
   const [soundOn, setSoundOn] = useState(true);
+  const soundOnRef = useRef(true);
   const prevOrderIdsRef = useRef(null);
 
-  // Unlock the audio context on the first user gesture (browser autoplay policy)
+  // Create and unlock the audio context on the first user gesture (browser autoplay policy)
   useEffect(() => {
     const unlock = () => {
-      const ctx = window.__orderAudioCtx;
-      if (ctx && ctx.state === 'suspended') ctx.resume();
+      const ctx = getOrderAudioContext();
+      if (ctx && ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
     };
     window.addEventListener('pointerdown', unlock);
     window.addEventListener('keydown', unlock);
+    window.addEventListener('touchstart', unlock, { passive: true });
     return () => {
       window.removeEventListener('pointerdown', unlock);
       window.removeEventListener('keydown', unlock);
+      window.removeEventListener('touchstart', unlock);
     };
   }, []);
 
-  // Load products, orders and categories from API
-  const loadProductsOrdersAndCategories = async () => {
+  // Products and categories come together from one cached request.
+  const loadMenu = useCallback(async ({ fresh = false, silent = false } = {}) => {
     try {
-      const [productsRes, ordersRes, categoriesRes] = await Promise.all([
-        fetch('/api/products'),
-        fetch('/api/orders'),
-        fetch('/api/categories')
-      ]);
-
-      // Only update state if requests were successful
-      if (productsRes.ok) {
-        const productsData = await productsRes.json();
-        setProducts(Array.isArray(productsData) ? productsData : []);
-      } else {
-        console.error('Error fetching products:', await productsRes.text());
+      const res = await fetch(`/api/menu${fresh ? '?fresh=1' : ''}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      setProducts(Array.isArray(data.products) ? data.products : []);
+      setCategories(Array.isArray(data.categories) ? data.categories : []);
+    } catch (error) {
+      console.error('Error loading products and categories:', error);
+      if (!silent) {
         setProducts([]);
-      }
-
-      if (ordersRes.ok) {
-        const ordersData = await ordersRes.json();
-        const ordersList = Array.isArray(ordersData) ? ordersData : [];
-        setOrders(ordersList);
-
-        const ids = new Set(ordersList.map((o) => o.id));
-        const prev = prevOrderIdsRef.current;
-        if (prev) {
-          const newIds = ordersList.filter((o) => !prev.has(o.id));
-          if (newIds.length > 0 && soundOn) {
-            playOrderChime();
-          }
-        }
-        prevOrderIdsRef.current = ids;
-      } else {
-        console.error('Error fetching orders:', await ordersRes.text());
-        setOrders([]);
-      }
-
-      if (categoriesRes.ok) {
-        const categoriesData = await categoriesRes.json();
-        setCategories(Array.isArray(categoriesData) ? categoriesData : []);
-      } else {
-        console.error('Error fetching categories:', await categoriesRes.text());
         setCategories([]);
       }
-    } catch (error) {
-      console.error('Error loading data:', error);
-      // Set empty arrays as fallback
-      setProducts([]);
-      setOrders([]);
-      setCategories([]);
-    } finally {
-      setLoading(false);
     }
-  };
+  }, []);
+
+  // Orders are polled on their own; the menu only changes when the admin edits it.
+  const loadOrders = useCallback(async () => {
+    try {
+      const res = await fetch('/api/orders');
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const ordersData = await res.json();
+      const ordersList = Array.isArray(ordersData) ? ordersData : [];
+      setOrders(ordersList);
+
+      const ids = new Set(ordersList.map((o) => o.id));
+      const prev = prevOrderIdsRef.current;
+      if (prev && ordersList.some((o) => !prev.has(o.id)) && soundOnRef.current) {
+        playOrderChime();
+      }
+      prevOrderIdsRef.current = ids;
+    } catch (error) {
+      console.error('Error loading orders:', error);
+    }
+  }, []);
+
+  const loadAll = useCallback(async () => {
+    await Promise.all([loadMenu(), loadOrders()]);
+    setLoading(false);
+  }, [loadMenu, loadOrders]);
 
   useEffect(() => {
-    loadProductsOrdersAndCategories();
+    loadAll();
 
-    // Set up auto-refresh every 5 seconds for admin panel
-    const interval = setInterval(loadProductsOrdersAndCategories, 5000);
-
-    return () => clearInterval(interval);
-  }, []);
+    // Poll orders only, and pause while the tab is hidden to save database reads.
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') loadOrders();
+    }, 10000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') loadOrders();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [loadAll, loadOrders]);
 
 
   const handleAddProduct = async (e) => {
@@ -167,7 +178,7 @@ export default function AdminPage() {
       if (response.ok) {
         setNewProduct({ name: '', price: '', description: '', tags: '', categoryId: '' });
         setEditingProduct(null);
-        loadProductsOrdersAndCategories();
+        loadMenu({ fresh: true });
       } else {
         const errorData = await response.json().catch(() => ({}));
         alert(`Fehler beim Speichern des Produkts: ${errorData.error || response.statusText}`);
@@ -183,7 +194,7 @@ export default function AdminPage() {
       try {
         const response = await fetch(`/api/products/${id}`, { method: 'DELETE' });
         if (response.ok) {
-          loadProductsOrdersAndCategories();
+          loadMenu({ fresh: true });
         } else {
           const errorData = await response.json();
           console.error('Error deleting product:', errorData);
@@ -238,7 +249,7 @@ export default function AdminPage() {
       if (response.ok) {
         setNewCategory(EMPTY_CATEGORY);
         setEditingCategory(null);
-        loadProductsOrdersAndCategories();
+        loadMenu({ fresh: true });
       } else {
         alert('Fehler beim Speichern der Kategorie');
       }
@@ -253,7 +264,7 @@ export default function AdminPage() {
       try {
         const response = await fetch(`/api/categories/${id}`, { method: 'DELETE' });
         if (response.ok) {
-          loadProductsOrdersAndCategories();
+          loadMenu({ fresh: true });
         } else {
           const errorData = await response.json();
           console.error('Error deleting category:', errorData);
@@ -304,7 +315,7 @@ export default function AdminPage() {
       );
       const results = await Promise.all(updates);
       if (results.every((r) => r.ok)) {
-        loadProductsOrdersAndCategories();
+        loadMenu({ fresh: true });
       } else {
         alert('Fehler beim Speichern der Reihenfolge');
       }
@@ -319,7 +330,7 @@ export default function AdminPage() {
       try {
         const response = await fetch(`/api/orders/${orderId}`, { method: 'DELETE' });
         if (response.ok) {
-          loadProductsOrdersAndCategories();
+          loadOrders();
         } else {
           const errorData = await response.json();
           console.error('Error deleting order:', errorData);
@@ -344,30 +355,44 @@ export default function AdminPage() {
     };
   };
 
+  const productQuery = productFilter.trim().toLowerCase();
+  const visibleProducts = productQuery
+    ? products.filter((product) =>
+        [product.name, product.description, product.tags, product.categoryName].some((value) =>
+          (value || '').toLowerCase().includes(productQuery)
+        )
+      )
+    : products;
+
   return (
-    <div className="container">
+    <div className="staff adm">
       <Head>
-        <title>Admin - Restaurant am Teich</title>
-        <meta name="description" content="Admin-Bereich für Restaurant am Teich" />
+        <title>Verwaltung | Jules Loden</title>
+        <meta name="description" content="Verwaltung für Jules Loden: Bestellungen, Produkte und Kategorien." />
+        <meta name="theme-color" content="#0b3437" />
       </Head>
 
-      <header>
-        <div className="brand">
-          <div className="brand-badge"><WaveIcon /></div>
-          <div>
-            <div className="brand-subtitle">Admin-Bereich</div>
-            <div className="brand-title">Restaurant am Teich</div>
-          </div>
+      <header className="appbar">
+        <div className="appbar-inner">
+          <Link href="/" className="appbar-brand">
+            <span className="appbar-mark"><LodenMark size={18} /></span>
+            <span className="appbar-name">Jules Loden</span>
+            <span className="appbar-role">Verwaltung</span>
+          </Link>
+          <nav className="appbar-nav" aria-label="Bereiche">
+            <Link href="/admin" className="appbar-link is-active" aria-current="page">Verwaltung</Link>
+            <Link href="/client" className="appbar-link">Sortiment</Link>
+            <Link href="/waiter" className="appbar-link">Laden</Link>
+          </nav>
         </div>
-        <nav>
-          <Link href="/admin" className="btn active">Admin</Link>
-          <Link href="/client" className="btn">Bestellen</Link>
-          <Link href="/waiter" className="btn">Bedienung</Link>
-        </nav>
       </header>
 
-      <main>
-        <h1>Admin Dashboard</h1>
+      <div className="staff-main adm-main">
+        <main>
+        <div className="adm-head">
+          <h1>Verwaltung</h1>
+          <p>Bestellungen, Produkte und Kategorien für Jules Loden.</p>
+        </div>
 
         {loading ? (
           <div className="loading-data">
@@ -391,15 +416,16 @@ export default function AdminPage() {
                   <div className="section-actions">
                     <button
                       onClick={() => {
-                        setSoundOn((s) => {
-                          if (!s) playOrderChime();
-                          return !s;
-                        });
+                        const next = !soundOnRef.current;
+                        soundOnRef.current = next;
+                        setSoundOn(next);
+                        if (next) playOrderChime();
                       }}
                       className="btn ghost"
                       title={soundOn ? 'Bestellton aus' : 'Bestellton an'}
                     >
-                      {soundOn ? '🔔 Ton an' : '🔕 Ton aus'}
+                      <span className={`adm-sound-dot ${soundOn ? 'is-on' : ''}`} aria-hidden="true" />
+                      {soundOn ? 'Ton an' : 'Ton aus'}
                     </button>
                   </div>
                 </div>
@@ -411,7 +437,7 @@ export default function AdminPage() {
                         <div className="order-header">
                           <div className="order-info">
                             <strong>{order.customerName}</strong>
-                            {order.waiterName && <div className="order-meta" style={{ color: 'var(--accent)', marginTop: 4 }}>Bedienung {order.waiterName} hat das in Auftrag gegeben</div>}
+                            {order.waiterName && <div className="order-meta adm-order-by">Aufgenommen von {order.waiterName}</div>}
                             <div className="order-meta">
                               Bestellt am {new Date(order.createdAt).toLocaleString('de-DE')}
                             </div>
@@ -423,7 +449,7 @@ export default function AdminPage() {
                               return <span className={`badge ${statusClass}`}>{statusText}</span>;
                             })()}
                             <span className="badge">
-                              {order.paymentMethod === 'julespay' ? 'Online-Zahlung' : (order.paymentMethod || 'Nicht angegeben')}
+                              {order.paymentMethod === 'julespay' ? 'Jules Pay' : (order.paymentMethod || 'Nicht angegeben')}
                             </span>
                           </div>
                         </div>
@@ -438,7 +464,7 @@ export default function AdminPage() {
                           </ul>
                           {order.deliveryAddress && (
                             <div className="delivery-address">
-                              <strong>Lieferadresse:</strong> {order.deliveryAddress}
+                              <strong>Hinweis:</strong> {order.deliveryAddress}
                             </div>
                           )}
                         </div>
@@ -474,7 +500,7 @@ export default function AdminPage() {
                           id="product-name"
                           value={newProduct.name}
                           onChange={(e) => setNewProduct({...newProduct, name: e.target.value})}
-                          placeholder="z. B. Spaghetti Bolognese"
+                          placeholder="z. B. Kerrygold Butter"
                           required
                         />
                       </div>
@@ -517,7 +543,7 @@ export default function AdminPage() {
                           id="product-tags"
                           value={newProduct.tags}
                           onChange={(e) => setNewProduct({...newProduct, tags: e.target.value})}
-                          placeholder="vegan, scharf, ..."
+                          placeholder="z. B. Marke, Kaffee"
                         />
                       </div>
                     </div>
@@ -528,7 +554,7 @@ export default function AdminPage() {
                         id="product-description"
                         value={newProduct.description}
                         onChange={(e) => setNewProduct({...newProduct, description: e.target.value})}
-                        placeholder="Kurzbeschreibung..."
+                        placeholder="z. B. Irische Butter aus Weidemilch, 250 g"
                       ></textarea>
                     </div>
 
@@ -544,10 +570,20 @@ export default function AdminPage() {
                 </div>
 
                 <div className="section-content">
-                  <h3>Vorhandene Produkte</h3>
+                  <div className="adm-list-head">
+                    <h3>Vorhandene Produkte <span className="adm-count">{visibleProducts.length}</span></h3>
+                    <input
+                      type="search"
+                      className="adm-search"
+                      value={productFilter}
+                      onChange={(e) => setProductFilter(e.target.value)}
+                      placeholder="Produkt suchen"
+                      aria-label="Produkt suchen"
+                    />
+                  </div>
                   <div className="product-list">
-                    {products.length > 0 ? (
-                      products.map(product => (
+                    {visibleProducts.length > 0 ? (
+                      visibleProducts.map(product => (
                         <div key={product.id} className="product-item">
                           <div className="product-info">
                             <div className="product-header">
@@ -565,7 +601,11 @@ export default function AdminPage() {
                         </div>
                       ))
                     ) : (
-                      <div className="empty">Keine Produkte vorhanden</div>
+                      <div className="empty">
+                        {products.length === 0
+                          ? 'Keine Produkte vorhanden'
+                          : 'Kein Produkt passt zu deiner Suche.'}
+                      </div>
                     )}
                   </div>
                 </div>
@@ -586,7 +626,7 @@ export default function AdminPage() {
                           id="category-name"
                           value={newCategory.name}
                           onChange={(e) => setNewCategory({...newCategory, name: e.target.value})}
-                          placeholder="z. B. Lebensmittel"
+                          placeholder="z. B. Kaffee & Tee"
                           required
                         />
                       </div>
@@ -597,7 +637,7 @@ export default function AdminPage() {
                           id="category-description"
                           value={newCategory.description}
                           onChange={(e) => setNewCategory({...newCategory, description: e.target.value})}
-                          placeholder="Beschreibung der Kategorie..."
+                          placeholder="Was gehört in diese Kategorie?"
                         ></textarea>
                       </div>
                     </div>
@@ -689,11 +729,10 @@ export default function AdminPage() {
             </div>
           </div>
         )}
-      </main>
+        </main>
 
-      <footer className="footer">
-        © 2026 Restaurant am Teich • Bestellsystem • Sichere Zahlung
-      </footer>
+        <footer className="staff-footer">© 2026 Jules Loden · Verwaltung</footer>
+      </div>
     </div>
   );
 }

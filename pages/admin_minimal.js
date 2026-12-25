@@ -1,12 +1,9 @@
 import Head from 'next/head';
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { WaveIcon } from '../components/Icons';
+import { LodenMark } from '../components/Icons';
 
 export default function AdminPage() {
-  const [products, setProducts] = useState([]);
-  const [orders, setOrders] = useState([]);
-  const [categories, setCategories] = useState([]);
   const [loading, setLoading] = useState(true);
 
   // Simplified version to test build
@@ -19,28 +16,31 @@ export default function AdminPage() {
   }, []);
 
   return (
-    <div className="container">
+    <div className="staff adm">
       <Head>
-        <title>Admin - Restaurant am Teich</title>
-        <meta name="description" content="Admin-Bereich für Restaurant am Teich" />
+        <title>Verwaltung | Jules Loden</title>
+        <meta name="description" content="Verwaltung für Jules Loden: Bestellungen, Produkte und Kategorien." />
       </Head>
 
-      <header>
-        <div className="brand">
-          <div className="brand-badge"><WaveIcon /></div>
-          <div>
-            <div className="brand-subtitle">Admin-Bereich</div>
-            <div className="brand-title">Restaurant am Teich</div>
-          </div>
+      <header className="appbar">
+        <div className="appbar-inner">
+          <Link href="/" className="appbar-brand">
+            <span className="appbar-mark"><LodenMark size={18} /></span>
+            <span className="appbar-name">Jules Loden</span>
+            <span className="appbar-role">Verwaltung</span>
+          </Link>
+          <nav className="appbar-nav" aria-label="Bereiche">
+            <Link href="/admin" className="appbar-link is-active">Verwaltung</Link>
+            <Link href="/client" className="appbar-link">Sortiment</Link>
+          </nav>
         </div>
-        <nav>
-          <Link href="/admin" className="btn active">Admin</Link>
-          <Link href="/client" className="btn">Bestellen</Link>
-        </nav>
       </header>
 
-      <main>
-        <h1>Admin Dashboard</h1>
+      <div className="staff-main adm-main">
+        <div className="adm-head">
+          <h1>Verwaltung</h1>
+          <p>Bestellungen, Produkte und Kategorien für Jules Loden.</p>
+        </div>
 
         {loading ? (
           <div className="loading-data">
@@ -73,11 +73,9 @@ export default function AdminPage() {
             </div>
           </div>
         )}
-      </main>
 
-      <footer className="footer">
-        © 2026 Restaurant am Teich • Bestellsystem • Sichere Zahlung
-      </footer>
+        <footer className="staff-footer">© 2026 Jules Loden · Verwaltung</footer>
+      </div>
     </div>
   );
 }

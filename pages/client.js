@@ -1,571 +1,769 @@
 import Head from 'next/head';
-import { useState, useEffect, useMemo, useCallback } from 'react';
-import Link from 'next/link';
-import Stepper from '../components/Stepper';
-import CartDrawer from '../components/CartDrawer';
-import { useToast } from '../components/Toast';
-import { WaveIcon, BoxEmptyIcon, LockIcon } from '../components/Icons';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { LodenMark, LockIcon } from '../components/Icons';
 import { getCategoryState, formatCountdown } from '../lib/availability';
 import useCart from '../hooks/useCart';
 
-const STEPS = ['Speisekarte', 'An deinen Tisch', 'Bestätigen'];
 const euro = (n) => `${(n || 0).toFixed(2).replace('.', ',')} €`;
+
+const CHECKOUT_STEPS = [
+  { title: 'Bestellung wird geprüft', text: 'Wir prüfen deine Auswahl.' },
+  { title: 'Zahlung wird bestätigt', text: 'Jules Pay bestätigt den Betrag.' },
+  { title: 'Bestellung geht an den Laden', text: 'Jules Loden bekommt deine Bestellung.' },
+  { title: 'Fertig', text: 'Deine Bestellung ist eingegangen.' },
+];
+
+const prefersReducedMotion = () =>
+  typeof window !== 'undefined' &&
+  typeof window.matchMedia === 'function' &&
+  window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 export default function ClientPage() {
   const [products, setProducts] = useState([]);
   const [categories, setCategories] = useState([]);
-  const [loadingState, setLoadingState] = useState('loading'); // 'loading' | 'ready' | 'error'
-  const [step, setStep] = useState(0);
+  const [status, setStatus] = useState('loading'); // 'loading' | 'ready' | 'error'
   const [customerName, setCustomerName] = useState('');
   const [deliveryAddress, setDeliveryAddress] = useState('');
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [nameError, setNameError] = useState(false);
+  const [submitError, setSubmitError] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [submitPhase, setSubmitPhase] = useState(0); // 0 idle, 1 transmit, 2 captured, 3 done
-  const [showSuccess, setShowSuccess] = useState(false);
-  const [lastOrder, setLastOrder] = useState(null);
-  const [flashId, setFlashId] = useState(null);
+  const [checkoutStep, setCheckoutStep] = useState(null);
+  const [checkoutTotal, setCheckoutTotal] = useState(0);
+  const [checkoutName, setCheckoutName] = useState('');
   const [bumpId, setBumpId] = useState(null);
-  const [barBump, setBarBump] = useState(null);
-  const [nameTouched, setNameTouched] = useState(false);
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [receipt, setReceipt] = useState(null);
+  const [activeCategory, setActiveCategory] = useState(null);
   const [now, setNow] = useState(() => Date.now());
+  const sheetRef = useRef(null);
+  const bumpTimer = useRef(null);
+  const submittingRef = useRef(false);
+  const payRef = useRef(null);
+  const doneRef = useRef(null);
 
-  const toast = useToast();
   const cart = useCart(products);
 
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, []);
-
   const load = useCallback(async ({ silent = false } = {}) => {
-    if (!silent) setLoadingState('loading');
+    if (!silent) setStatus('loading');
     try {
-      const [productsRes, categoriesRes] = await Promise.all([
-        fetch('/api/products'),
-        fetch('/api/categories'),
-      ]);
-      let ok = true;
-      if (productsRes.ok) {
-        const data = await productsRes.json();
-        setProducts(Array.isArray(data) ? data : []);
-      } else {
-        ok = false;
-      }
-      if (categoriesRes.ok) {
-        const data = await categoriesRes.json();
-        setCategories(Array.isArray(data) ? data : []);
-      } else {
-        ok = false;
-      }
-      setLoadingState(ok ? 'ready' : 'error');
+      const res = await fetch('/api/menu');
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      setProducts(Array.isArray(data.products) ? data.products : []);
+      setCategories(Array.isArray(data.categories) ? data.categories : []);
+      setStatus('ready');
     } catch (error) {
-      console.error('Laden fehlgeschlagen:', error);
-      setLoadingState('error');
-      if (silent) {
-        toast.error('Daten konnten nicht aktualisiert werden.', { action: { label: 'Erneut', onClick: () => load() } });
-      }
+      console.error('Sortiment konnte nicht geladen werden:', error);
+      if (!silent) setStatus('error');
     }
-  }, [toast]);
+  }, []);
 
   useEffect(() => {
     load();
-    const interval = setInterval(() => load({ silent: true }), 300000);
+    // The menu changes rarely: refresh every 10 minutes, and only while the tab is visible.
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') load({ silent: true });
+    }, 600000);
     return () => clearInterval(interval);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [load]);
 
-  const groupedProducts = useMemo(
+  // Only categories that actually have dishes are part of the menu.
+  const groups = useMemo(
     () =>
       categories
         .map((category) => ({
           category,
           items: products.filter((p) => p.categoryId === category.id),
         }))
-        // keep empty categories too — they'll render an explicit empty state
-        .filter((group) => group.items.length > 0 || true),
+        .filter((group) => group.items.length > 0),
     [categories, products]
   );
 
-  const handleAdd = useCallback((productId) => {
-    cart.add(productId);
-    setFlashId(productId);
-    setBumpId(productId);
-    setBarBump(productId);
-    const t1 = setTimeout(() => setFlashId((id) => (id === productId ? null : id)), 600);
-    const t2 = setTimeout(() => setBumpId((id) => (id === productId ? null : id)), 300);
-    const t3 = setTimeout(() => setBarBump((id) => (id === productId ? null : id)), 350);
-    return () => { clearTimeout(t1); clearTimeout(t2); clearTimeout(t3); };
-  }, [cart]);
+  const hasSchedule = useMemo(
+    () => groups.some((g) => g.category.availableFrom || g.category.availableUntil),
+    [groups]
+  );
 
-  const handleClearWithUndo = () => {
-    const snapshot = { ...cart.items };
-    if (Object.keys(snapshot).length === 0) return;
-    cart.clear();
-    toast.info('Warenkorb geleert.', {
-      duration: 6000,
-      action: {
-        label: 'Rückgängig',
-        onClick: () => {
-          // restore via adducting each line qty
-          Object.entries(snapshot).forEach(([id, qty]) => {
-            for (let i = 0; i < qty; i++) cart.add(parseInt(id));
-          });
-        },
-      },
-    });
-  };
+  // Tick the countdown only when a category actually has a schedule.
+  useEffect(() => {
+    if (!hasSchedule) return undefined;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [hasSchedule]);
 
-  const canProceed =
-    (step === 0 && cart.count > 0) ||
-    (step === 1 && customerName.trim().length > 0) ||
-    step === 2;
+  const sections = useMemo(
+    () =>
+      groups.map((group) => {
+        const availability = getCategoryState(group.category, now);
+        return { ...group, availability, open: availability.state === 'open' };
+      }),
+    [groups, now]
+  );
 
-  const nextStep = () => {
-    if (step === 0 && cart.count === 0) {
-      toast.info('Such dir zuerst ein Gericht aus.');
-      return;
-    }
-    if (step === 1 && !customerName.trim()) {
-      setNameTouched(true);
-      toast.error('Wie dürfen wir dich nennen? — bitte Name eintragen.');
-      return;
-    }
-    setStep((s) => Math.min(s + 1, 2));
-  };
+  const sectionIds = useMemo(() => groups.map((g) => g.category.id), [groups]);
+  const sectionKey = sectionIds.join(',');
+  const hasOpenItems = sections.some((section) => section.open);
+  const navActive = activeCategory ?? sectionIds[0];
 
-  const submitOrder = async () => {
-    if (cart.count === 0) {
-      toast.error('Dein Warenkorb ist leer.');
-      return;
-    }
-    if (!customerName.trim()) {
-      setNameTouched(true);
-      toast.error('Bitte trage deinen Namen ein.');
-      return;
-    }
-
-    setSubmitting(true);
-    setSubmitPhase(1);
-    try {
-      const res = await fetch('/api/orders', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          customerName: customerName.trim(),
-          deliveryAddress: deliveryAddress.trim() || null,
-          products: cart.lines.map((l) => ({ id: l.id, quantity: l.qty, price: l.price })),
-          total: cart.total,
-          status: 'open',
-          paymentMethod: 'julespay',
-        }),
-      });
-
-      if (res.ok) {
-        setSubmitPhase(2);
-        await new Promise((r) => setTimeout(r, 350));
-        setSubmitPhase(3);
-        setLastOrder({ lines: cart.lines.map((l) => ({ ...l })), total: cart.total });
-        setShowSuccess(true);
-        cart.clear();
-        setCustomerName('');
-        setDeliveryAddress('');
-        setStep(0);
-        setDrawerOpen(false);
-        setSubmitting(false);
-        setSubmitPhase(0);
-      } else {
-        const data = await res.json().catch(() => ({}));
-        toast.error(data.error || 'Bestellung konnte nicht gesendet werden.', {
-          action: { label: 'Erneut versuchen', onClick: submitOrder },
-        });
-        setSubmitting(false);
-        setSubmitPhase(0);
+  // Highlight the category that is currently in view.
+  useEffect(() => {
+    if (status !== 'ready' || !sectionKey) return undefined;
+    const ids = sectionKey.split(',').map(Number);
+    const onScroll = () => {
+      const line = window.scrollY + 140;
+      let current = ids[0];
+      for (const id of ids) {
+        const el = document.getElementById(`cat-${id}`);
+        if (el && el.offsetTop <= line) current = id;
       }
+      setActiveCategory((prev) => (prev === current ? prev : current));
+    };
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, [status, sectionKey]);
+
+  // Lock page scroll while the order sheet, the payment screen or the receipt covers the page.
+  const payOpen = checkoutStep !== null && !receipt;
+  const overlayOpen = sheetOpen || !!receipt || payOpen;
+  useEffect(() => {
+    if (!overlayOpen) return undefined;
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = previous;
+    };
+  }, [overlayOpen]);
+
+  // Move keyboard and screen-reader focus into the payment screen and the receipt.
+  useEffect(() => {
+    if (payOpen && payRef.current) payRef.current.focus();
+  }, [payOpen]);
+
+  useEffect(() => {
+    if (receipt && doneRef.current) doneRef.current.focus();
+  }, [receipt]);
+
+  useEffect(
+    () => () => {
+      if (bumpTimer.current) clearTimeout(bumpTimer.current);
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!sheetOpen) return undefined;
+    const onKey = (event) => {
+      if (event.key === 'Escape') setSheetOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    if (sheetRef.current) sheetRef.current.focus();
+    return () => window.removeEventListener('keydown', onKey);
+  }, [sheetOpen]);
+
+  const addItem = (productId) => {
+    cart.add(productId);
+    if (submitError) setSubmitError('');
+    setBumpId(productId);
+    if (bumpTimer.current) clearTimeout(bumpTimer.current);
+    bumpTimer.current = setTimeout(() => setBumpId(null), 320);
+  };
+
+  const scrollToCategory = (id) => {
+    setActiveCategory(id);
+    const el = document.getElementById(`cat-${id}`);
+    if (!el) return;
+    const reduceMotion =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    el.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
+  };
+
+  const placeOrder = async (event) => {
+    if (event) event.preventDefault();
+    if (submittingRef.current || cart.count === 0) return;
+
+    if (!customerName.trim()) {
+      setNameError(true);
+      setSubmitError('');
+      const input = document.getElementById(sheetOpen ? 'sheet-customer-name' : 'aside-customer-name');
+      if (input) input.focus();
+      return;
+    }
+
+    const snapshot = {
+      lines: cart.lines.map((line) => ({
+        id: line.id,
+        name: line.name,
+        qty: line.qty,
+        itemTotal: line.itemTotal,
+      })),
+      total: cart.total,
+      name: customerName.trim(),
+      place: deliveryAddress.trim(),
+    };
+
+    const reduceMotion = prefersReducedMotion();
+    const pause = (ms) => new Promise((resolve) => setTimeout(resolve, reduceMotion ? 0 : ms));
+
+    submittingRef.current = true;
+    setSubmitting(true);
+    setSubmitError('');
+    setCheckoutTotal(snapshot.total);
+    setCheckoutName(snapshot.name);
+    if (!reduceMotion) setCheckoutStep(0);
+
+    // Give up after 12 s so the payment screen never waits forever.
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 12000);
+
+    // Send the order right away. The payment steps play while it is on its way.
+    const request = fetch('/api/orders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        customerName: snapshot.name,
+        deliveryAddress: snapshot.place || null,
+        products: cart.lines.map((l) => ({ id: l.id, quantity: l.qty, price: l.price })),
+        total: snapshot.total,
+        status: 'open',
+        paymentMethod: 'julespay',
+      }),
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        const data = await res.json().catch(() => ({}));
+        return { ok: res.ok, data };
+      })
+      .catch((error) => ({ ok: false, networkError: error }));
+
+    try {
+      await pause(750);
+      if (!reduceMotion) setCheckoutStep(1);
+      await pause(900);
+      if (!reduceMotion) setCheckoutStep(2);
+
+      const outcome = await request;
+      if (!outcome.ok) {
+        // Show a calm German message; never the raw browser or server text.
+        if (outcome.networkError && outcome.networkError.name !== 'AbortError') {
+          throw new Error('Keine Verbindung zum Laden. Prüf dein Internet und versuch es noch einmal.');
+        }
+        if (outcome.networkError) {
+          throw new Error('Das dauert länger als erwartet. Bitte versuch es noch einmal.');
+        }
+        throw new Error('Die Bestellung konnte nicht gesendet werden. Bitte versuch es noch einmal.');
+      }
+
+      await pause(850);
+      if (!reduceMotion) setCheckoutStep(3);
+      await pause(450);
+
+      const order = outcome.data || {};
+      setReceipt({ ...snapshot, id: order.id });
+      cart.clear();
+      setCustomerName('');
+      setDeliveryAddress('');
+      setNameError(false);
+      setSheetOpen(false);
     } catch (error) {
-      console.error('Senden fehlgeschlagen:', error);
-      toast.error('Kein Netz? Versuche es gleich nochmal.', {
-        action: { label: 'Erneut', onClick: submitOrder },
-      });
+      console.error('Bestellung fehlgeschlagen:', error);
+      setSubmitError(
+        error.message || 'Die Bestellung konnte nicht gesendet werden. Bitte versuch es noch einmal.'
+      );
+    } finally {
+      clearTimeout(timeoutId);
+      submittingRef.current = false;
+      setCheckoutStep(null);
       setSubmitting(false);
-      setSubmitPhase(0);
     }
   };
 
-  const confetti = useMemo(() => {
-    if (!showSuccess) return [];
-    const palette = ['#0e6b62', '#c2410c', '#b45309', '#9a3412', '#073a35', '#d97706'];
-    return Array.from({ length: 28 }, (_, i) => ({
-      id: i,
-      left: Math.random() * 100,
-      color: palette[i % palette.length],
-      delay: Math.random() * 0.5,
-      duration: 2.6 + Math.random() * 1.6,
-      sway: `${(Math.random() - 0.5) * 28}vw`,
-      w: 7 + Math.random() * 6,
-      h: 12 + Math.random() * 8,
-    }));
-  }, [showSuccess]);
+  const closeReceipt = () => setReceipt(null);
 
-  const renderProductsStep = () => (
-    <div className="step-view" key="step-0">
-      <h1 className="step-title">Speisekarte</h1>
-      <p className="step-hint">Schau dir die Karte an, wähle ein Gericht und stell mit + die Menge ein.</p>
-
-      {groupedProducts.length === 0 ? (
-        <div className="empty-state">
-          <span className="empty-state-icon"><BoxEmptyIcon size={56} /></span>
-          <div className="empty-title">Die Karte ist gleich wieder da</div>
-          <div className="empty-sub">Die Küche rüstet gerade um. Probier es in ein paar Minuten nochmal.</div>
-          <div className="err-actions" style={{ marginTop: 16 }}>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => load()}>Neu laden</button>
-          </div>
+  const renderOrderPanel = (prefix) => {
+    if (cart.count === 0) {
+      return (
+        <div className="ord-order">
+          <h2 className="ord-order-title">Deine Bestellung</h2>
+          <p className="ord-order-empty">
+            Noch nichts ausgewählt. Tippe bei einem Produkt auf +, dann erscheint es hier.
+          </p>
+          {prefix === 'sheet' && (
+            <button
+              type="button"
+              className="ord-submit ord-submit-quiet"
+              onClick={() => setSheetOpen(false)}
+            >
+              Weiter zum Sortiment
+            </button>
+          )}
         </div>
-      ) : (
-        groupedProducts.map((group) => {
-          const av = getCategoryState(group.category, now);
-          const available = av.state === 'open';
-          return (
-            <section key={group.category.id} className="menu-group">
-              {!available ? (
-                <div className="menu-group-locked">
-                  <span className="menu-group-locked-icon"><LockIcon size={24} /></span>
-                  <div>
-                    <div className="menu-group-title" style={{ marginBottom: 4 }}>{group.category.name}</div>
-                    {av.state === 'locked' ? (
-                      <div className="locked-line">
-                        Öffnet in&nbsp;<strong>{formatCountdown(av.opensAt.getTime() - now)}</strong>
-                      </div>
-                    ) : (
-                      <div className="locked-line">Heute geschlossen.</div>
-                    )}
-                    <div className="locked-sub">Sobald die Kategorie freigegeben ist, erscheint sie hier.</div>
-                  </div>
-                </div>
-              ) : group.items.length === 0 ? (
-                <div className="empty-state" style={{ padding: '32px 16px' }}>
-                  <div className="empty-sub">In dieser Kategorie ist heute nichts dabei.</div>
-                </div>
-              ) : (
+      );
+    }
+
+    return (
+      <div className="ord-order">
+        <h2 className="ord-order-title">Deine Bestellung</h2>
+
+        <ul className="ord-lines">
+          {cart.lines.map((line) => (
+            <li key={line.id} className="ord-line">
+              <div className="ord-line-top">
+                <span className="ord-line-name">{line.name}</span>
+                <span className="ord-line-price">{euro(line.itemTotal)}</span>
+              </div>
+              <div className="ord-step">
+                <button
+                  type="button"
+                  className="ord-step-btn"
+                  onClick={() => cart.remove(line.id)}
+                  disabled={submitting}
+                  aria-label={`${line.name} weniger`}
+                >
+                  −
+                </button>
+                <span className="ord-step-value">{line.qty}</span>
+                <button
+                  type="button"
+                  className="ord-step-btn is-plus"
+                  onClick={() => addItem(line.id)}
+                  disabled={submitting}
+                  aria-label={`${line.name} mehr`}
+                >
+                  +
+                </button>
+              </div>
+            </li>
+          ))}
+        </ul>
+
+        <div className="ord-total">
+          <span>Gesamt</span>
+          <strong>{euro(cart.total)}</strong>
+        </div>
+
+        <form className="ord-form" onSubmit={placeOrder} noValidate>
+          <div className="ord-field">
+            <label htmlFor={`${prefix}-customer-name`}>Dein Name</label>
+            <input
+              id={`${prefix}-customer-name`}
+              type="text"
+              value={customerName}
+              onChange={(event) => {
+                setCustomerName(event.target.value);
+                if (nameError && event.target.value.trim()) setNameError(false);
+              }}
+              placeholder="z. B. Anna"
+              autoComplete="name"
+              aria-invalid={nameError || undefined}
+              aria-describedby={nameError ? `${prefix}-name-error` : undefined}
+            />
+            {nameError && (
+              <p className="ord-field-error" id={`${prefix}-name-error`}>
+                Bitte trag deinen Namen ein.
+              </p>
+            )}
+          </div>
+
+          <div className="ord-field">
+            <label htmlFor={`${prefix}-address`}>
+              Hinweis <span>optional</span>
+            </label>
+            <input
+              id={`${prefix}-address`}
+              type="text"
+              value={deliveryAddress}
+              onChange={(event) => setDeliveryAddress(event.target.value)}
+              placeholder="z. B. Abholung heute um 17 Uhr"
+              autoComplete="off"
+            />
+          </div>
+
+          {submitError && (
+            <p className="ord-submit-error" role="alert">
+              {submitError}
+            </p>
+          )}
+
+          <button type="submit" className="ord-submit" disabled={submitting}>
+            {submitting ? 'Wird gesendet…' : 'Bestellung aufgeben'}
+          </button>
+          <p className="ord-note">Die Bestellung geht direkt an den Laden.</p>
+        </form>
+      </div>
+    );
+  };
+
+  const renderSkeleton = () => (
+    <div className="ord-skeleton" aria-hidden="true">
+      {[0, 1].map((block) => (
+        <div key={block} className="ord-skeleton-block">
+          <div className="ord-sk ord-sk-title" />
+          {[0, 1, 2].map((row) => (
+            <div key={row} className="ord-skeleton-row">
+              <div className="ord-skeleton-text">
+                <div className="ord-sk ord-sk-name" />
+                <div className="ord-sk ord-sk-desc" />
+              </div>
+              <div className="ord-sk ord-sk-price" />
+            </div>
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+
+  const renderSection = (section) => {
+    const { category, items, availability, open } = section;
+
+    return (
+      <section key={category.id} id={`cat-${category.id}`} className="ord-section">
+        <div className="ord-section-head">
+          <h2>{category.name}</h2>
+          {category.description && <p>{category.description}</p>}
+        </div>
+
+        {!open ? (
+          <div className="ord-locked">
+            <LockIcon size={18} />
+            <p>
+              {availability.state === 'locked' ? (
                 <>
-                  <h2 className="menu-group-title">{group.category.name}</h2>
-                  <div className="product-grid">
-                    {group.items.map((product, i) => {
-                      const qty = cart.items[product.id] || 0;
-                      return (
-                        <div
-                          key={product.id}
-                          className={`product-card ${flashId === product.id ? 'flash' : ''}`}
-                          style={{ animationDelay: `${Math.min(i * 0.03, 0.3)}s` }}
+                  Öffnet in{' '}
+                  <strong className="ord-count">
+                    {formatCountdown(availability.opensAt.getTime() - now)}
+                  </strong>
+                </>
+              ) : (
+                'Für heute geschlossen.'
+              )}
+            </p>
+          </div>
+        ) : (
+          <ul className="ord-items">
+            {items.map((product, itemIndex) => {
+              const qty = cart.items[product.id] || 0;
+              return (
+                <li
+                  key={product.id}
+                  className="ord-item"
+                  style={{ animationDelay: `${Math.min(itemIndex * 22, 160)}ms` }}
+                >
+                  <div className="ord-item-text">
+                    <h3 className="ord-item-name">{product.name}</h3>
+                    {product.description && (
+                      <p className="ord-item-desc">{product.description}</p>
+                    )}
+                  </div>
+                  <div className="ord-item-side">
+                    <span className="ord-item-price">{euro(product.price)}</span>
+                    <div className="ord-item-action">
+                      {qty === 0 ? (
+                        <button
+                          type="button"
+                          className="ord-add"
+                          onClick={() => addItem(product.id)}
+                          aria-label={`${product.name} hinzufügen`}
                         >
-                          <div className="product-info">
-                            <div className="product-name">{product.name}</div>
-                            {product.description && <div className="product-desc">{product.description}</div>}
-                            <div className="product-price">{euro(product.price)}</div>
-                          </div>
-                          {qty === 0 ? (
-                            <button type="button" className="add-btn" onClick={() => handleAdd(product.id)}>
-                              + Hinzufügen
-                            </button>
-                          ) : (
-                            <div className="qty-stepper">
-                              <button
-                                type="button"
-                                className="qty-btn minus"
+                          +
+                        </button>
+                      ) : (
+                        <div className="ord-step">
+                          <button
+                            type="button"
+                            className="ord-step-btn"
                             onClick={() => cart.remove(product.id)}
-                            aria-label={`${product.name} entfernt eine Portion`}
+                            aria-label={`${product.name} weniger`}
                           >
                             −
                           </button>
-                          <span className="qty-value">{qty}</span>
+                          <span
+                            className={`ord-step-value ${bumpId === product.id ? 'is-bump' : ''}`}
+                            aria-live="polite"
+                          >
+                            {qty}
+                          </span>
                           <button
                             type="button"
-                            className={`qty-btn plus ${bumpId === product.id ? 'bump' : ''}`}
-                            onClick={() => handleAdd(product.id)}
-                            aria-label={`${product.name} noch eine Portion`}
+                            className="ord-step-btn is-plus"
+                            onClick={() => addItem(product.id)}
+                            aria-label={`${product.name} mehr`}
                           >
                             +
                           </button>
                         </div>
                       )}
                     </div>
-                  );
-                })}
-              </div>
-            </>
-          )}
-          </section>
-        );
-      })
-    )}
-
-      {groupedProducts.length > 0 && (
-        <div className="step-actions">
-          <button type="button" className="btn btn-primary" onClick={nextStep} disabled={!canProceed}>
-            Zur Bestellung
-          </button>
-        </div>
-      )}
-    </div>
-  );
-
-  const renderDetailsStep = () => (
-    <div className="step-view" key="step-1">
-      <h1 className="step-title">An deinen Tisch</h1>
-      <p className="step-hint">Wir bringen die Bestellung an deinen Tisch — sag uns deinen Namen.</p>
-
-      <div className="inline-cart">
-        <div className="inline-cart-title">
-          Deine Auswahl · {cart.count} {cart.count === 1 ? 'Gericht' : 'Gerichte'}
-        </div>
-        {cart.lines.map((line) => (
-          <div className="inline-line" key={line.id}>
-            <span className="line-label">{line.name}</span>
-            <span className="line-qty">{line.qty}× {euro(line.itemTotal)}</span>
-          </div>
-        ))}
-        <div className="grand-total">
-          <span>Summe</span>
-          <span className="amount">{euro(cart.total)}</span>
-        </div>
-      </div>
-
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          nextStep();
-        }}
-        noValidate
-      >
-        <div className="form-group">
-          <label className="field-label" htmlFor="customer-name">Dein Name</label>
-          <input
-            id="customer-name"
-            className={`field-input ${nameTouched && !customerName.trim() ? 'error' : ''}`}
-            type="text"
-            value={customerName}
-            onChange={(e) => setCustomerName(e.target.value)}
-            placeholder="z. B. Jule"
-            autoComplete="name"
-          />
-          <div className={`field-error ${nameTouched && !customerName.trim() ? 'show' : ''}`}>
-            Bitte trag deinen Namen ein.
-          </div>
-        </div>
-
-        <div className="form-group">
-          <label className="field-label" htmlFor="delivery-address">Tisch oder Anmerkung <span className="muted" style={{ fontWeight: 600 }}>(optional)</span></label>
-          <input
-            id="delivery-address"
-            className="field-input"
-            type="text"
-            value={deliveryAddress}
-            onChange={(e) => setDeliveryAddress(e.target.value)}
-            placeholder="Tisch 12, Allergien, …"
-            autoComplete="off"
-          />
-        </div>
-
-        <div className="step-actions">
-          <button type="button" className="btn btn-ghost" onClick={() => setStep(0)}>Zurück</button>
-          <button type="submit" className="btn btn-primary" disabled={!customerName.trim()}>
-            Zur Bestätigung
-          </button>
-        </div>
-      </form>
-    </div>
-  );
-
-  const renderConfirmStep = () => (
-    <div className="step-view" key="step-3">
-      <h1 className="step-title">Kurz checken</h1>
-      <p className="step-hint">Passt alles? Mit „Bestellen“ geht die Karte an die Küche.</p>
-
-      <div className="inline-cart">
-        <div className="inline-cart-title">Deine Bestellung</div>
-        {cart.lines.map((line) => (
-          <div className="inline-line" key={line.id}>
-            <span className="line-label">{line.name}</span>
-            <span className="line-qty">{line.qty}× {euro(line.itemTotal)}</span>
-          </div>
-        ))}
-        <div className="grand-total">
-          <span>Zahlbetrag</span>
-          <span className="amount">{euro(cart.total)}</span>
-        </div>
-      </div>
-
-      <div className="confirm-meta">
-        <div className="success-meta-line"><strong>Name</strong><span>{customerName}</span></div>
-        {deliveryAddress && <div className="success-meta-line"><strong>Hinweis</strong><span>{deliveryAddress}</span></div>}
-        <div className="success-meta-line"><strong>Zahlung</strong><span>Jules Pay</span></div>
-      </div>
-
-      <div className="step-actions">
-        <button type="button" className="btn btn-ghost" onClick={() => setStep(1)}>Zurück</button>
-        <button type="button" className="btn btn-primary" onClick={submitOrder} disabled={submitting}>
-          {submitting ? <span className="spinner" aria-hidden="true"></span> : null}
-          {submitting ? 'Wird übermittelt…' : 'Bestellen'}
-        </button>
-      </div>
-    </div>
-  );
-
-  const PHASE_COPY = {
-    1: { t: 'Bestellung läuft an die Küche', s: 'Sekundenbruchteil — bleib dran.' },
-    2: { t: 'Zahlung erfasst', s: 'Jules Pay hat den Betrag verbucht.' },
-    3: { t: 'Bestellt', s: 'Die Küche rüstet bereits.' },
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+    );
   };
 
+  const showOrderChrome = status === 'ready' && sections.length > 0 && (hasOpenItems || cart.count > 0);
+
   return (
-    <div className="container-narrow">
+    <div className="ord-page">
       <Head>
-        <title>Speisekarte — Restaurant am Teich</title>
-        <meta name="description" content="Bestelle am Tegernsee: Speisekarte von Restaurant am Teich." />
+        <title>Sortiment | Jules Loden</title>
+        <meta
+          name="description"
+          content="Sortiment von Jules Loden am Tegernsee: Marken für Küche, Haushalt und Alltag. Produkte wählen und direkt zur Abholung bestellen."
+        />
+        <meta name="theme-color" content="#0b3437" />
       </Head>
 
-      <header className="topbar-site">
-        <div className="topbar-site-inner">
-          <Link href="/" className="brand-lockup">
-            <span className="brand-mark"><WaveIcon size={24} /></span>
-            <span className="brand-name">
-              <span className="name">Restaurant am Teich</span>
-              <span className="role">Selbst bedient</span>
+      <header className="ord-masthead">
+        <div className="ord-masthead-inner">
+          <div className="ord-topline">
+            <span className="ord-brand">
+              <LodenMark size={20} />
+              Jules Loden
             </span>
-          </Link>
+            <span className="ord-loc">Am Tegernsee</span>
+          </div>
+          <h1 className="ord-title">Sortiment</h1>
+          <p className="ord-lead">Der kleine Laden mit den großen Marken.</p>
         </div>
       </header>
 
-      <main style={{ paddingTop: 16 }}>
-        {loadingState === 'loading' ? (
-          <div className="skeleton-stack">
-            <div className="skeleton skeleton-line" style={{ width: '46%', height: 32 }} />
-            <div className="skeleton skeleton-line" style={{ width: '72%', height: 20, marginBottom: 24 }} />
-            {[0, 1].map((g) => (
-              <div key={g} style={{ marginBottom: 24 }}>
-                <div className="skeleton skeleton-line" style={{ width: '32%', height: 22, marginBottom: 14 }} />
-                <div className="skeleton-stack" style={{ gridTemplateColumns: '1fr 1fr', gap: 14 }}>
-                  {[0, 1, 2].map((i) => (<div key={i} className="skeleton skeleton-tile" />))}
-                </div>
-              </div>
-            ))}
+      {status === 'ready' && sections.length > 0 && (
+        <nav className="ord-nav" aria-label="Kategorien">
+          <div className="ord-nav-inner">
+            {sections.map((section) => {
+              const id = section.category.id;
+              const isActive = navActive === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  className={`ord-nav-item ${isActive ? 'is-active' : ''}`}
+                  onClick={() => scrollToCategory(id)}
+                  aria-current={isActive ? 'true' : undefined}
+                >
+                  {section.category.name}
+                </button>
+              );
+            })}
           </div>
-        ) : loadingState === 'error' ? (
-          <div className="error-card">
-            <div className="err-title">Die Karte lässt sich gerade nicht laden</div>
-            <div className="err-text">Vielleicht ein kurzer Netz-Wink. Probier es in wenigen Sekunden nochmal.</div>
-            <div className="err-actions">
-              <button type="button" className="btn btn-primary btn-sm" onClick={() => load()}>Neu laden</button>
-            </div>
-          </div>
-        ) : (
-          <>
-            <Stepper steps={STEPS} current={step} />
-            {step === 0 && renderProductsStep()}
-            {step === 1 && renderDetailsStep()}
-            {step === 2 && renderConfirmStep()}
-          </>
-        )}
-      </main>
+        </nav>
+      )}
 
-      {loadingState === 'ready' && !submitting && !showSuccess && cart.count > 0 && (
-        <div className="cart-bar">
-          <div className="cart-bar-inner">
-            <div className="cart-bar-info">
-              <span className={`cart-bar-count ${barBump ? 'bump' : ''}`}>{cart.count}</span>
-              <div>
-                <div className="cart-bar-total">{euro(cart.total)}</div>
-                <div className="cart-bar-label">{cart.count === 1 ? '1 Gericht' : `${cart.count} Gerichte`}</div>
-              </div>
+      <div className="ord-layout">
+        <main className="ord-menu">
+          {status === 'loading' && renderSkeleton()}
+
+          {status === 'error' && (
+            <div className="ord-state">
+              <h2>Das Sortiment lässt sich gerade nicht laden.</h2>
+              <p>Prüf deine Verbindung und versuch es noch einmal.</p>
+              <button type="button" className="ord-retry" onClick={() => load()}>
+                Neu laden
+              </button>
             </div>
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              style={{ minWidth: 160 }}
-              onClick={() => setDrawerOpen(true)}
-            >
-              Warenkorb öffnen
+          )}
+
+          {status === 'ready' && sections.length === 0 && (
+            <div className="ord-state">
+              <h2>Das Sortiment ist gerade leer.</h2>
+              <p>Wir räumen die Regale neu ein. Schau gleich noch einmal vorbei.</p>
+              <button type="button" className="ord-retry" onClick={() => load()}>
+                Neu laden
+              </button>
+            </div>
+          )}
+
+          {status === 'ready' && sections.map(renderSection)}
+
+          <footer className="ord-footer">Jules Loden · Am Tegernsee</footer>
+        </main>
+
+        {showOrderChrome && (
+          <aside className="ord-aside" aria-label="Deine Bestellung">
+            {renderOrderPanel('aside')}
+          </aside>
+        )}
+      </div>
+
+      {showOrderChrome && cart.count > 0 && !receipt && (
+        <div className="ord-bar">
+          <button type="button" className="ord-bar-btn" onClick={() => setSheetOpen(true)}>
+            <span className="ord-bar-count" key={cart.count}>
+              {cart.count}
+            </span>
+            <span className="ord-bar-label">Zur Bestellung</span>
+            <span className="ord-bar-total">{euro(cart.total)}</span>
+          </button>
+        </div>
+      )}
+
+      {sheetOpen && (
+        <div className="ord-sheet-layer">
+          <div
+            className="ord-sheet-overlay"
+            onClick={() => setSheetOpen(false)}
+            aria-hidden="true"
+          />
+          <div
+            className="ord-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Deine Bestellung"
+            ref={sheetRef}
+            tabIndex={-1}
+          >
+            <div className="ord-sheet-head">
+              <span className="ord-sheet-grip" aria-hidden="true" />
+              <button
+                type="button"
+                className="ord-sheet-close"
+                onClick={() => setSheetOpen(false)}
+                aria-label="Schließen"
+              >
+                ×
+              </button>
+            </div>
+            <div className="ord-sheet-body">{renderOrderPanel('sheet')}</div>
+          </div>
+        </div>
+      )}
+
+      {receipt && (
+        <div
+          className="ord-done"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="ord-done-title"
+          ref={doneRef}
+          tabIndex={-1}
+        >
+          <div className="ord-done-inner">
+            <span className="ord-done-seal" aria-hidden="true">
+              <svg viewBox="0 0 52 52">
+                <path d="M15 27.5l7.5 7.5L38 18.5" />
+              </svg>
+            </span>
+            {receipt.id != null && <p className="ord-done-number">Bestellnummer {receipt.id}</p>}
+            <h2 id="ord-done-title">Bestellung ist raus.</h2>
+            <p className="ord-done-text">Der Laden hat deine Bestellung erhalten.</p>
+
+            <div className="ord-receipt">
+              <ul className="ord-receipt-lines">
+                {receipt.lines.map((line) => (
+                  <li key={line.id}>
+                    <span>
+                      {line.qty}× {line.name}
+                    </span>
+                    <span>{euro(line.itemTotal)}</span>
+                  </li>
+                ))}
+              </ul>
+              <div className="ord-total">
+                <span>Gesamt</span>
+                <strong>{euro(receipt.total)}</strong>
+              </div>
+              <dl className="ord-receipt-meta">
+                <div>
+                  <dt>Name</dt>
+                  <dd>{receipt.name}</dd>
+                </div>
+                {receipt.place && (
+                  <div>
+                    <dt>Hinweis</dt>
+                    <dd>{receipt.place}</dd>
+                  </div>
+                )}
+                <div>
+                  <dt>Zahlung</dt>
+                  <dd>Jules Pay</dd>
+                </div>
+              </dl>
+            </div>
+
+            <button type="button" className="ord-submit" onClick={closeReceipt}>
+              Noch etwas bestellen
             </button>
           </div>
         </div>
       )}
 
-      <CartDrawer
-        open={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
-        items={cart.items}
-        products={products}
-        onAdd={handleAdd}
-        onRemove={cart.remove}
-        onClear={handleClearWithUndo}
-        count={cart.count}
-        total={cart.total}
-        primaryLabel="Zur Bestellung"
-        onPrimary={() => {
-          setDrawerOpen(false);
-          if (cart.count > 0 && step < 1) setStep(1);
-        }}
-      />
-
-      {submitting && (
-        <div className="overlay-screen">
-          <div className="spinner" aria-hidden="true"></div>
-          <h2>{PHASE_COPY[submitPhase]?.t || 'Wird übermittelt…'}</h2>
-          <p>{PHASE_COPY[submitPhase]?.s || ''}</p>
-        </div>
-      )}
-
-      {showSuccess && (
-        <div className="success-overlay">
-          {confetti.map((piece) => (
-            <span
-              key={piece.id}
-              className="confetti-piece"
-              aria-hidden="true"
-              style={{
-                left: `${piece.left}%`,
-                width: piece.w,
-                height: piece.h,
-                background: piece.color,
-                animationDelay: `${piece.delay}s`,
-                animationDuration: `${piece.duration}s`,
-                '--sway': piece.sway,
-              }}
-            />
-          ))}
-          <div className="success-box">
-            <svg className="success-check" viewBox="0 0 100 100" aria-hidden="true">
-              <circle className="check-circle" cx="50" cy="50" r="44" />
-              <path className="check-mark" d="M28 52 L44 68 L73 36" />
-            </svg>
-            <h1 className="success-title">Danke, die Bestellung ist raus</h1>
-            <p className="success-sub">Die Küche kümmert sich. Einen Moment — wir bringen's an den Tisch.</p>
-
-            <div className="success-card">
-              <div className="inline-cart-title">Was du bestellt hast</div>
-              {lastOrder && lastOrder.lines.map((line) => (
-                <div className="inline-line" key={line.id}>
-                  <span className="line-label">{line.name}</span>
-                  <span className="line-qty">{line.qty}× {euro(line.itemTotal)}</span>
-                </div>
-              ))}
-              <div className="grand-total">
-                <span>Zahlbetrag</span>
-                <span className="amount">{euro(lastOrder ? lastOrder.total : 0)}</span>
+      {payOpen && (
+        <div
+          className="ord-pay"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="ord-pay-title"
+          ref={payRef}
+          tabIndex={-1}
+        >
+          <div className="ord-pay-inner">
+            <div className="ord-pay-card" aria-hidden="true">
+              <div className="ord-pay-card-top">
+                <span className="ord-pay-card-brand">
+                  <LodenMark size={18} /> Jules Loden
+                </span>
+                <span className="ord-pay-card-chip" />
               </div>
+              <span className="ord-pay-card-label">Zu zahlen</span>
+              <strong className="ord-pay-card-amount">{euro(checkoutTotal)}</strong>
+              <div className="ord-pay-card-foot">
+                <span>Jules Pay</span>
+                <span>{checkoutName}</span>
+              </div>
+              <span className="ord-pay-card-sheen" />
             </div>
 
-            <div className="success-actions">
-              <button type="button" className="btn btn-primary" onClick={() => setShowSuccess(false)}>
-                Noch etwas bestellen
-              </button>
+            <div className="ord-pay-status" aria-live="polite">
+              <h2 id="ord-pay-title">
+                {checkoutStep >= CHECKOUT_STEPS.length - 1
+                  ? CHECKOUT_STEPS[CHECKOUT_STEPS.length - 1].title
+                  : `${CHECKOUT_STEPS[checkoutStep].title}…`}
+              </h2>
+              <p>{CHECKOUT_STEPS[checkoutStep].text}</p>
             </div>
+
+            <div className="ord-pay-bar" aria-hidden="true">
+              <span
+                style={{
+                  width: `${((checkoutStep + 1) / CHECKOUT_STEPS.length) * 100}%`,
+                }}
+              />
+            </div>
+
+            <ol className="ord-pay-steps">
+              {CHECKOUT_STEPS.map((step, index) => (
+                <li
+                  key={step.title}
+                  className={
+                    index < checkoutStep ? 'is-done' : index === checkoutStep ? 'is-active' : ''
+                  }
+                >
+                  <span className="ord-pay-dot" aria-hidden="true">
+                    {index < checkoutStep ? (
+                      '✓'
+                    ) : index === checkoutStep ? (
+                      <span className="ord-pay-spinner" />
+                    ) : (
+                      index + 1
+                    )}
+                  </span>
+                  <span>{step.title}</span>
+                </li>
+              ))}
+            </ol>
+
+            <p className="ord-pay-secure">
+              <LockIcon size={16} /> Sichere Zahlung mit Jules Pay
+            </p>
           </div>
         </div>
       )}
-
-      <footer className="footer">
-        Restaurant am Teich · Hinten im Garten · Service: schreien sie einfach
-      </footer>
     </div>
   );
 }

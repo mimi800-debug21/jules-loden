@@ -4,11 +4,11 @@ import Link from 'next/link';
 import Stepper from '../components/Stepper';
 import CartDrawer from '../components/CartDrawer';
 import { useToast } from '../components/Toast';
-import { WaveIcon, ClipboardIcon, ChefHatIcon, CheckCircleIcon, LockIcon } from '../components/Icons';
+import { LodenMark, ClipboardIcon, BoxEmptyIcon, CheckCircleIcon, LockIcon } from '../components/Icons';
 import { getCategoryState, formatCountdown } from '../lib/availability';
 import useCart from '../hooks/useCart';
 
-const STEPS = ['Gerichte', 'Details', 'Bestätigen'];
+const STEPS = ['Sortiment', 'Kundendaten', 'Bestätigen'];
 const euro = (n) => `${(n || 0).toFixed(2).replace('.', ',')} €`;
 
 export default function WaiterPage() {
@@ -40,18 +40,11 @@ export default function WaiterPage() {
 
   const loadProductsAndCategories = async () => {
     try {
-      const [productsRes, categoriesRes] = await Promise.all([
-        fetch('/api/products'),
-        fetch('/api/categories'),
-      ]);
-      if (productsRes.ok) {
-        const data = await productsRes.json();
-        setProducts(Array.isArray(data) ? data : []);
-      }
-      if (categoriesRes.ok) {
-        const data = await categoriesRes.json();
-        setCategories(Array.isArray(data) ? data : []);
-      }
+      const res = await fetch('/api/menu');
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      setProducts(Array.isArray(data.products) ? data.products : []);
+      setCategories(Array.isArray(data.categories) ? data.categories : []);
     } catch (error) {
       console.error('Fehler beim Laden der Daten:', error);
       toast.error('Daten konnten nicht geladen werden.');
@@ -83,8 +76,18 @@ export default function WaiterPage() {
   useEffect(() => {
     loadProductsAndCategories();
     loadOrders();
-    const interval = setInterval(loadOrders, 5000);
-    return () => clearInterval(interval);
+    // Poll orders at a calm pace, and only while the tab is visible.
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') loadOrders();
+    }, 10000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') loadOrders();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -111,17 +114,17 @@ export default function WaiterPage() {
 
   const nextStep = () => {
     if (step === 0 && cart.count === 0) {
-      toast.info('Bitte wählen Sie mindestens ein Gericht.');
+      toast.info('Bitte wählen Sie mindestens ein Produkt.');
       return;
     }
     if (step === 1 && !waiterName.trim()) {
       setNameTouched(true);
-      toast.error('Bitte geben Sie Ihren Namen als Bedienung ein.');
+      toast.error('Bitte geben Sie Ihren Namen als Mitarbeiter ein.');
       return;
     }
     if (step === 1 && !customerName.trim()) {
       setGuestTouched(true);
-      toast.error('Bitte geben Sie den Namen des Gastes ein.');
+      toast.error('Bitte geben Sie den Namen des Kunden ein.');
       return;
     }
     setStep((s) => Math.min(s + 1, 2));
@@ -129,7 +132,7 @@ export default function WaiterPage() {
 
   const submitOrder = async () => {
     if (cart.count === 0) {
-      toast.error('Bitte wählen Sie mindestens ein Gericht.');
+      toast.error('Bitte wählen Sie mindestens ein Produkt.');
       return;
     }
     if (!waiterName.trim() || !customerName.trim()) {
@@ -160,7 +163,7 @@ export default function WaiterPage() {
         setCustomerName('');
         setStep(0);
         setDrawerOpen(false);
-        toast.success('Bestellung wurde an die Küche übermittelt.');
+        toast.success('Bestellung wurde aufgenommen.');
         await loadOrders();
         setView('board');
       } else {
@@ -230,8 +233,8 @@ export default function WaiterPage() {
     if (step === 0) {
       return (
         <div className="step-view" key="step-0">
-          <h1 className="step-title">Gerichte auswählen</h1>
-          <p className="step-hint">Wählen Sie die Gerichte und stellen Sie die Mengen mit + und − ein.</p>
+          <h1 className="step-title">Produkte auswählen</h1>
+          <p className="step-hint">Wählen Sie die Produkte und stellen Sie die Mengen mit + und − ein.</p>
 
           {groupedProducts.map((group) => {
             const av = getCategoryState(group.category, now);
@@ -247,7 +250,7 @@ export default function WaiterPage() {
                       ) : (
                         <div className="locked-line">Heute geschlossen.</div>
                       )}
-                      <div className="locked-sub">Bedienung kann trotzdem bestellen.</div>
+                      <div className="locked-sub">Der Laden kann trotzdem bestellen.</div>
                     </div>
                   </div>
                 )}
@@ -337,7 +340,7 @@ export default function WaiterPage() {
             noValidate
           >
             <div className="form-group">
-              <label className="field-label" htmlFor="waiter-name">Ihr Name (Bedienung)</label>
+              <label className="field-label" htmlFor="waiter-name">Ihr Name (Mitarbeiter)</label>
               <input
                 id="waiter-name"
                 className={`field-input ${nameTouched && !waiterName.trim() ? 'error' : ''}`}
@@ -353,7 +356,7 @@ export default function WaiterPage() {
             </div>
 
             <div className="form-group">
-              <label className="field-label" htmlFor="customer-name">Name des Gastes</label>
+              <label className="field-label" htmlFor="customer-name">Name des Kunden</label>
               <input
                 id="customer-name"
                 className={`field-input ${guestTouched && !customerName.trim() ? 'error' : ''}`}
@@ -363,7 +366,7 @@ export default function WaiterPage() {
                 placeholder="z. B. Max Mustermann"
               />
               <div className={`field-error ${guestTouched && !customerName.trim() ? 'show' : ''}`}>
-                Bitte geben Sie den Namen des Gastes ein.
+                Bitte geben Sie den Namen des Kunden ein.
               </div>
             </div>
 
@@ -381,7 +384,7 @@ export default function WaiterPage() {
     return (
       <div className="step-view" key="step-3">
         <h1 className="step-title">Bitte bestätigen</h1>
-        <p className="step-hint">Prüfen Sie die Bestellung und geben Sie sie an die Küche.</p>
+        <p className="step-hint">Prüfen Sie die Bestellung und geben Sie sie frei.</p>
 
         <div className="inline-cart">
           <div className="inline-cart-title">Bestellübersicht</div>
@@ -398,9 +401,9 @@ export default function WaiterPage() {
         </div>
 
         <div className="confirm-meta">
-          <p><strong>Bedienung:</strong> {waiterName}</p>
-          <p><strong>Gast:</strong> {customerName}</p>
-          <p><strong>Zahlung:</strong> Online-Zahlung</p>
+          <p><strong>Mitarbeiter:</strong> {waiterName}</p>
+          <p><strong>Kunde:</strong> {customerName}</p>
+          <p><strong>Zahlung:</strong> Jules Pay</p>
         </div>
 
         <div className="step-actions">
@@ -426,7 +429,7 @@ export default function WaiterPage() {
           <div className="order-guest">{order.customerName}</div>
           <div className="order-time">{formatTime(order.createdAt)}</div>
           {order.waiterName && (
-            <span className="order-tag waiter">Bedienung: {order.waiterName}</span>
+            <span className="order-tag waiter">Mitarbeiter: {order.waiterName}</span>
           )}
         </div>
         {order.status === 'open' && <span className="status-dot" aria-label="Neu eingegangen" />}
@@ -454,7 +457,7 @@ export default function WaiterPage() {
             className="btn btn-primary"
             onClick={() => updateOrderStatus(order.id, 'done')}
           >
-            Erledigt ✓
+            Erledigt
           </button>
         )}
         {order.status === 'done' && (
@@ -494,7 +497,7 @@ export default function WaiterPage() {
 
       <section className="board-col progress">
         <div className="board-col-head">
-          <span className="status-dot" aria-hidden="true" style={{ background: 'var(--warn)' }}></span> In Arbeit
+          <span className="status-dot" aria-hidden="true"></span> In Arbeit
           <span className="count">{progressOrders.length}</span>
         </div>
         <div className="board-col-list">
@@ -502,7 +505,7 @@ export default function WaiterPage() {
             progressOrders.map(renderOrderCard)
           ) : (
             <div className="empty-board">
-              <span className="empty-state-icon"><ChefHatIcon size={48} /></span>
+              <span className="empty-state-icon"><BoxEmptyIcon size={48} /></span>
               Nichts in Arbeit
             </div>
           )}
@@ -511,7 +514,7 @@ export default function WaiterPage() {
 
       <section className="board-col done">
         <div className="board-col-head">
-          <span className="status-dot" aria-hidden="true" style={{ background: 'var(--text-muted)' }}></span> Erledigt
+          <span className="status-dot" aria-hidden="true"></span> Erledigt
           <span className="count">{doneOrders.length}</span>
         </div>
         <div className="board-col-list">
@@ -529,21 +532,29 @@ export default function WaiterPage() {
   );
 
   return (
-    <div className="container">
+    <div className="staff">
       <Head>
-        <title>Bedienung — Restaurant am Teich</title>
-        <meta name="description" content="Bedienungsbereich für Restaurant am Teich" />
+        <title>Laden | Jules Loden</title>
+        <meta name="description" content="Bestellung aufnehmen für Jules Loden." />
+        <meta name="theme-color" content="#0b3437" />
       </Head>
 
-      <header className="topbar" style={{ position: 'static', margin: '-20px -20px 28px' }}>
-        <div className="topbar-inner" style={{ paddingLeft: 0, paddingRight: 0 }}>
-          <Link href="/" className="brand">
-            <span className="brand-badge"><WaveIcon /></span>
-            <span className="brand-title">Restaurant am Teich</span>
+      <header className="appbar">
+        <div className="appbar-inner">
+          <Link href="/" className="appbar-brand">
+            <span className="appbar-mark"><LodenMark size={18} /></span>
+            <span className="appbar-name">Jules Loden</span>
+            <span className="appbar-role">Laden</span>
           </Link>
+          <nav className="appbar-nav" aria-label="Bereiche">
+            <Link href="/waiter" className="appbar-link is-active" aria-current="page">Laden</Link>
+            <Link href="/client" className="appbar-link">Sortiment</Link>
+            <Link href="/admin" className="appbar-link">Verwaltung</Link>
+          </nav>
         </div>
       </header>
 
+      <div className="staff-main">
       <main>
         <div className="board-tabs">
           <button
@@ -633,13 +644,12 @@ export default function WaiterPage() {
         <div className="overlay-screen">
           <div className="spinner" aria-hidden="true"></div>
           <h2>Bestellung wird übermittelt…</h2>
-          <p>Die Bestellung wird an die Küche gesendet.</p>
+          <p>Die Bestellung wird gespeichert.</p>
         </div>
       )}
 
-      <footer className="footer">
-        © 2026 Restaurant am Teich • Bestellsystem • Sichere Zahlung
-      </footer>
+        <footer className="staff-footer">© 2026 Jules Loden · Laden</footer>
+      </div>
     </div>
   );
 }

@@ -1,4 +1,4 @@
-# Restaurant am Teich Database Schema
+# Jules Loden Database Schema
 
 The application uses a Turso SQLite database with the following tables:
 
@@ -15,10 +15,10 @@ CREATE TABLE categories (
 );
 ```
 
-- `available_from` (ISO datetime or `NULL`): the category is locked on the guest menu until this time (live countdown shown).
+- `available_from` (ISO datetime or `NULL`): the category is locked on the customer page until this time (live countdown shown).
 - `available_until` (ISO datetime or `NULL`): the category closes again at this time.
 - Both empty → category is always available.
-- `sort_order`: display order on the client/waiter menu (ascending). New categories are appended at the end. Admin can reorder with the ▲/▼ buttons.
+- `sort_order`: display order on the customer and staff pages (ascending). New categories are appended at the end. Admin can reorder with the ▲/▼ buttons.
 
 ## Products Table
 ```sql

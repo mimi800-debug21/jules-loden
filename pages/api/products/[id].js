@@ -1,4 +1,5 @@
 import { client, initializeDb } from '../../../lib/db';
+import { invalidateMenuCache } from '../../../lib/cache';
 
 export default async function handler(req, res) {
   const { id } = req.query;
@@ -73,16 +74,6 @@ async function handlePut(req, res, id) {
   }
 
   try {
-    // First check if product exists
-    const existingProduct = await client.execute({
-      sql: 'SELECT * FROM products WHERE id = ?',
-      args: [parseInt(id)]
-    });
-
-    if (existingProduct.rows.length === 0) {
-      return res.status(404).json({ error: 'Product not found' });
-    }
-
     const result = await client.execute({
       sql: 'UPDATE products SET name = ?, price = ?, description = ?, tags = ?, category_id = ? WHERE id = ?',
       args: [name, parseFloat(price), description || null, tags || null, categoryId || null, parseInt(id)]
@@ -91,6 +82,8 @@ async function handlePut(req, res, id) {
     if (result.rowsAffected === 0) {
       return res.status(404).json({ error: 'Product not found' });
     }
+
+    invalidateMenuCache();
 
     const updatedProduct = await client.execute(`
       SELECT p.*, c.name as category_name
@@ -121,32 +114,23 @@ async function handleDelete(req, res, id) {
   }
 
   try {
-    // First check if product exists
-    const existingProduct = await client.execute({
-      sql: 'SELECT * FROM products WHERE id = ?',
-      args: [parseInt(id)]
-    });
-
-    if (existingProduct.rows.length === 0) {
-      return res.status(404).json({ error: 'Product not found' });
-    }
-
-    // Delete related order items first (due to foreign key constraints)
-    await client.execute({
-      sql: 'DELETE FROM order_items WHERE product_id = ?',
-      args: [parseInt(id)]
-    });
-
-    // Then delete the product
-    const result = await client.execute({
-      sql: 'DELETE FROM products WHERE id = ?',
-      args: [parseInt(id)]
-    });
+    // Delete related order items and the product in one round trip
+    const [, result] = await client.batch([
+      {
+        sql: 'DELETE FROM order_items WHERE product_id = ?',
+        args: [parseInt(id)]
+      },
+      {
+        sql: 'DELETE FROM products WHERE id = ?',
+        args: [parseInt(id)]
+      }
+    ], 'write');
 
     if (result.rowsAffected === 0) {
       return res.status(404).json({ error: 'Product not found' });
     }
 
+    invalidateMenuCache();
     res.status(200).json({ message: 'Product deleted successfully' });
   } catch (error) {
     console.error('Error deleting product:', error);

@@ -1,4 +1,5 @@
 import { client, initializeDb } from '../../lib/db';
+import { invalidateMenuCache } from '../../lib/cache';
 
 export default async function handler(req, res) {
   // Initialize database on first request
@@ -33,7 +34,7 @@ async function handleGet(req, res) {
       SELECT p.*, c.name as category_name
       FROM products p
       LEFT JOIN categories c ON p.category_id = c.id
-      ORDER BY p.created_at DESC
+      ORDER BY p.id ASC
     `);
     const products = result.rows.map(row => ({
       id: row.id,
@@ -66,6 +67,7 @@ async function handlePost(req, res) {
       args: [name, parseFloat(price), description || null, tags || null, categoryId || null]
     });
 
+    invalidateMenuCache();
     const newProduct = await client.execute(`
       SELECT p.*, c.name as category_name
       FROM products p
@@ -98,16 +100,6 @@ async function handlePut(req, res) {
   }
 
   try {
-    // First check if product exists
-    const existingProduct = await client.execute({
-      sql: 'SELECT * FROM products WHERE id = ?',
-      args: [parseInt(id)]
-    });
-
-    if (existingProduct.rows.length === 0) {
-      return res.status(404).json({ error: 'Product not found' });
-    }
-
     const result = await client.execute({
       sql: 'UPDATE products SET name = ?, price = ?, description = ?, tags = ?, category_id = ? WHERE id = ?',
       args: [name, parseFloat(price), description || null, tags || null, categoryId || null, parseInt(id)]
@@ -116,6 +108,8 @@ async function handlePut(req, res) {
     if (result.rowsAffected === 0) {
       return res.status(404).json({ error: 'Product not found' });
     }
+
+    invalidateMenuCache();
 
     const updatedProduct = await client.execute(`
       SELECT p.*, c.name as category_name

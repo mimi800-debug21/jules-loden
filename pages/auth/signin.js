@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import Head from 'next/head';
 import Link from 'next/link';
-import { WaveIcon } from '../../components/Icons';
+import { LodenMark } from '../../components/Icons';
 
 export default function SignIn() {
   const [username, setUsername] = useState('');
@@ -13,51 +13,47 @@ export default function SignIn() {
 
     // Simple validation - in a real app you'd have proper authentication
     if (username === 'admin' && password === 'admin123') {
-      // Redirect to admin page
       window.location.href = '/admin';
     } else {
-      setError('Ungültige Anmeldedaten');
+      setError('Ungültige Anmeldedaten.');
     }
   };
 
   return (
-    <div className="container">
+    <div className="staff">
       <Head>
-        <title>Admin Login - Restaurant am Teich</title>
-        <meta name="description" content="Admin login for Restaurant am Teich" />
+        <title>Anmeldung | Jules Loden</title>
+        <meta name="description" content="Anmeldung zur Verwaltung von Jules Loden." />
+        <meta name="theme-color" content="#0b3437" />
       </Head>
 
-      <header>
-        <div className="brand">
-          <div className="brand-badge"><WaveIcon /></div>
-          <div>
-            <div className="brand-subtitle">Admin-Bereich</div>
-            <div className="brand-title">Restaurant am Teich</div>
-          </div>
-        </div>
-        <nav>
-          <Link href="/" className="btn">Home</Link>
-        </nav>
-      </header>
+      <main className="signin-main">
+        <div className="signin-card">
+          <Link href="/" className="signin-brand">
+            <span className="appbar-mark"><LodenMark size={18} /></span>
+            <span>Jules Loden</span>
+            <span className="appbar-role">Verwaltung</span>
+          </Link>
 
-      <main>
-        <div className="panel" style={{ maxWidth: '400px', margin: '50px auto' }}>
-          <h2>Admin Login</h2>
+          <h1>Anmelden</h1>
+          <p>Melde dich an, um Bestellungen und Sortiment zu verwalten.</p>
 
           {error && (
-            <div style={{ color: 'var(--danger)', marginBottom: '15px' }}>
+            <div className="signin-error" role="alert">
               {error}
             </div>
           )}
 
-          <form onSubmit={handleSubmit}>
+          <form onSubmit={handleSubmit} className="signin-form">
             <div className="form-group">
               <label htmlFor="username">Benutzername</label>
               <input
                 type="text"
                 id="username"
+                className="field-input"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
+                autoComplete="username"
                 required
               />
             </div>
@@ -67,23 +63,21 @@ export default function SignIn() {
               <input
                 type="password"
                 id="password"
+                className="field-input"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
+                autoComplete="current-password"
                 required
               />
             </div>
 
-            <div className="actions">
-              <button type="submit" className="btn primary">Anmelden</button>
-              <Link href="/" className="btn">Zurück</Link>
+            <div className="signin-actions">
+              <button type="submit" className="ord-submit">Anmelden</button>
+              <Link href="/" className="ord-submit ord-submit-quiet">Zurück</Link>
             </div>
           </form>
         </div>
       </main>
-
-      <footer className="footer">
-        © 2026 Restaurant am Teich • Bestellsystem • Sichere Zahlung
-      </footer>
     </div>
   );
 }

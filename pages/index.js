@@ -1,33 +1,108 @@
 import Head from 'next/head';
-import { useEffect } from 'react';
-import { useRouter } from 'next/router';
-import { WaveIcon } from '../components/Icons';
+import Link from 'next/link';
+import { useEffect, useState } from 'react';
+import { LodenMark } from '../components/Icons';
+
+const SHELF_FALLBACK = [
+  { name: 'Kaffee & Tee', items: 'Ovomaltine Klassiker, Kaba Kakaogetränk, Nestlé Nesquik' },
+  { name: 'Frühstück & Vorrat', items: 'Kerrygold Original, Nutella, Kölln Müsli' },
+  { name: 'Getränke', items: 'Apfelsaft naturtrüb, Milbona Haltbare, Landliebe Milch' },
+  { name: 'Süßes & Snacks', items: 'Lindt Edelbitter, Toffifee, Leibniz Butterkeks' },
+  { name: 'Haushalt', items: 'Ariel Actilift, Persil Waschmittel, Maga Waschmittel' },
+  { name: 'Pflege', items: 'Nivea Creme' },
+];
 
 export default function Home() {
-  const router = useRouter();
+  const [shelf, setShelf] = useState(SHELF_FALLBACK);
 
   useEffect(() => {
-    const t = setTimeout(() => router.replace('/client'), 1400);
-    return () => clearTimeout(t);
-  }, [router]);
+    let alive = true;
+    fetch('/api/menu')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!alive || !data || !Array.isArray(data.categories)) return;
+        const products = Array.isArray(data.products) ? data.products : [];
+        const rows = data.categories.map((category) => {
+          const seenBrands = new Set();
+          const labels = [];
+          for (const product of products) {
+            if (product.categoryId !== category.id) continue;
+            const label = product.name.split(' ').slice(0, 2).join(' ');
+            const brandKey = label.split(' ')[0].toLowerCase();
+            if (seenBrands.has(brandKey)) continue;
+            seenBrands.add(brandKey);
+            labels.push(label);
+            if (labels.length === 3) break;
+          }
+          return { name: category.name, items: labels.join(', ') };
+        });
+        if (rows.length > 0) setShelf(rows);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   return (
-    <div className="splash">
+    <div className="land-page">
       <Head>
-        <title>Restaurant am Teich</title>
-        <meta name="description" content="Restaurant am Teich am Tegernsee — mittagskarte online." />
+        <title>Jules Loden | Der kleine Laden mit den großen Marken</title>
+        <meta
+          name="description"
+          content="Jules Loden am Tegernsee: Marken für Küche, Haushalt und Alltag. Sortiment ansehen und direkt zur Abholung bestellen."
+        />
+        <meta name="theme-color" content="#0b3437" />
       </Head>
-      <span className="splash-badge" aria-hidden="true">
-        <WaveIcon size={42} />
-      </span>
-      <h1 className="splash-title">Restaurant am Teich</h1>
-      <p className="splash-sub">Am Tegernsee · Küche bis 14:30 Uhr</p>
-      <p className="splash-redirect">
-        Öffnet gleich&nbsp;
-        <a href="#" onClick={(e) => { e.preventDefault(); router.replace('/client'); }}>
-          direkt zur Speisekarte
-        </a>
-      </p>
+
+      <div className="land-wrap">
+        <header className="land-top">
+          <span className="land-brand">
+            <LodenMark size={20} />
+            Jules Loden
+          </span>
+          <span className="land-loc">Am Tegernsee</span>
+        </header>
+
+        <main className="land-main">
+          <section className="land-hero">
+            <h1 className="land-title">Der kleine Laden mit den großen Marken.</h1>
+            <p className="land-lead">
+              Marken für Küche, Haushalt und Alltag. Stöbere im Sortiment und bestelle
+              direkt zur Abholung.
+            </p>
+            <div className="land-actions">
+              <Link href="/client" className="land-cta">
+                Zum Sortiment
+              </Link>
+              <Link href="/waiter" className="land-cta-quiet">
+                Bestellung aufnehmen
+              </Link>
+            </div>
+          </section>
+
+          <section className="land-shelf" aria-label="Im Sortiment">
+            <h2>Im Sortiment</h2>
+            <ul className="land-cats">
+              {shelf.map((row) => (
+                <li key={row.name}>
+                  {row.name}
+                  <span>{row.items}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        </main>
+
+        <footer className="land-foot">
+          <span>© 2026 Jules Loden · Am Tegernsee</span>
+          <nav aria-label="Zugänge">
+            <Link href="/client">Sortiment</Link>
+            <Link href="/waiter">Laden</Link>
+            <Link href="/admin">Verwaltung</Link>
+          </nav>
+        </footer>
+      </div>
     </div>
   );
 }
