@@ -51,7 +51,7 @@ export default async function handler(req, res) {
           `SELECT p.*, c.name AS category_name
            FROM products p
            LEFT JOIN categories c ON p.category_id = c.id
-           ORDER BY p.id ASC`,
+           ORDER BY COALESCE(c.sort_order, 999999) ASC, p.id ASC`,
         ],
         'read'
       );

@@ -514,7 +514,7 @@ export default function ClientPage() {
         <title>Sortiment | Jules Loden</title>
         <meta
           name="description"
-          content="Sortiment von Jules Loden am Tegernsee: Marken für Küche, Haushalt und Alltag. Produkte wählen und direkt zur Abholung bestellen."
+          content="Sortiment von Jules Loden in Windisch: Marken für Küche, Haushalt und Alltag. Produkte wählen und direkt zur Abholung bestellen."
         />
         <meta name="theme-color" content="#0b3437" />
       </Head>
@@ -526,7 +526,7 @@ export default function ClientPage() {
               <LodenMark size={20} />
               Jules Loden
             </span>
-            <span className="ord-loc">Am Tegernsee</span>
+            <span className="ord-loc">In Windisch</span>
           </div>
           <h1 className="ord-title">Sortiment</h1>
           <p className="ord-lead">Der kleine Laden mit den großen Marken.</p>
@@ -581,7 +581,7 @@ export default function ClientPage() {
 
           {status === 'ready' && sections.map(renderSection)}
 
-          <footer className="ord-footer">Jules Loden · Am Tegernsee</footer>
+          <footer className="ord-footer">Jules Loden · In Windisch</footer>
         </main>
 
         {showOrderChrome && (

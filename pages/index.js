@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { LodenMark } from '../components/Icons';
 
 const SHELF_FALLBACK = [
+  { name: 'Bestsellers', items: 'Tic Tac, HARIBO Goldbären, Mentos Fruit' },
   { name: 'Kaffee & Tee', items: 'Ovomaltine Klassiker, Kaba Kakaogetränk, Nestlé Nesquik' },
   { name: 'Frühstück & Vorrat', items: 'Kerrygold Original, Nutella, Kölln Müsli' },
   { name: 'Getränke', items: 'Apfelsaft naturtrüb, Milbona Haltbare, Landliebe Milch' },
@@ -50,7 +51,7 @@ export default function Home() {
         <title>Jules Loden | Der kleine Laden mit den großen Marken</title>
         <meta
           name="description"
-          content="Jules Loden am Tegernsee: Marken für Küche, Haushalt und Alltag. Sortiment ansehen und direkt zur Abholung bestellen."
+          content="Jules Loden in Windisch: Marken für Küche, Haushalt und Alltag. Sortiment ansehen und direkt zur Abholung bestellen."
         />
         <meta name="theme-color" content="#0b3437" />
       </Head>
@@ -61,7 +62,7 @@ export default function Home() {
             <LodenMark size={20} />
             Jules Loden
           </span>
-          <span className="land-loc">Am Tegernsee</span>
+          <span className="land-loc">In Windisch</span>
         </header>
 
         <main className="land-main">
@@ -95,7 +96,7 @@ export default function Home() {
         </main>
 
         <footer className="land-foot">
-          <span>© 2026 Jules Loden · Am Tegernsee</span>
+          <span>© 2026 Jules Loden · In Windisch</span>
           <nav aria-label="Zugänge">
             <Link href="/client">Sortiment</Link>
             <Link href="/waiter">Laden</Link>

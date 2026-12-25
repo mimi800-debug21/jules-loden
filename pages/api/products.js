@@ -34,7 +34,7 @@ async function handleGet(req, res) {
       SELECT p.*, c.name as category_name
       FROM products p
       LEFT JOIN categories c ON p.category_id = c.id
-      ORDER BY p.id ASC
+      ORDER BY COALESCE(c.sort_order, 999999) ASC, p.id ASC
     `);
     const products = result.rows.map(row => ({
       id: row.id,
